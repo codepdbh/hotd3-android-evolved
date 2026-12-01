@@ -97,6 +97,130 @@ static u32 WINAPI d3_CheckDeviceMultiSampleType(void* t, u32 a, u32 d, u32 f, u3
 static u32 WINAPI d3_CheckDepthStencilMatch(void* t, u32 a, u32 d, u32 f, u32 r, u32 z) { return D3D_LOG("CheckDepthStencilMatch", D3D_REAL(12, void*, u32, u32, u32, u32, u32)(t, a, d, f, r, z), "type %u, fmt %u, rt %u, ds %u", d, f, r, z); }
 static u32 WINAPI d3_GetDeviceCaps(void* t, u32 a, u32 d, u32 p) { u32 hr = D3D_REAL(13, void*, u32, u32, u32)(t, a, d, p); const u32* c = (const u32*)(uintptr_t)p; return D3D_LOG("GetDeviceCaps", hr, "%u, type %u -> vs 0x%X ps 0x%X maxtex %ux%u", a, d, c[49], c[51], c[22], c[23]); }
 static u32 WINAPI d3_GetAdapterMonitor(void* t, u32 a) { return D3D_REAL(14, void*, u32)(t, a); }
+/* IDirect3DDevice8::Present, counted: the game loop's heartbeat (1st, then every 300th logged with the time) */
+static u32(WINAPI* g_dev_present)(void*, u32, u32, u32, u32);
+static volatile LONG g_presents;
+/* Draw-call counters (device slots 20 CreateTexture, 36 Clear, 70 DrawPrimitive, 71 DrawIndexedPrimitive,
+ * 72 DrawPrimitiveUP, 73 DrawIndexedPrimitiveUP, 31 SetRenderTarget), logged with each 150-frame window. */
+static void* g_real[97];
+static volatile LONG g_n_tex, g_n_clear, g_n_dp, g_n_dip, g_n_dpup, g_n_dipup, g_n_rt;
+static volatile u32 g_clear_color;
+#define REAL(i, ...) ((u32(WINAPI*)(__VA_ARGS__))g_real[i])
+static u32 WINAPI dv_CreateTexture(void* t, u32 w, u32 h, u32 l, u32 u, u32 f, u32 p, u32 o) { InterlockedIncrement(&g_n_tex); return REAL(20, void*, u32, u32, u32, u32, u32, u32, u32)(t, w, h, l, u, f, p, o); }
+static u32 WINAPI dv_Clear(void* t, u32 n, u32 r, u32 fl, u32 c, u32 z, u32 s) { InterlockedIncrement(&g_n_clear); g_clear_color = c; return REAL(36, void*, u32, u32, u32, u32, u32, u32)(t, n, r, fl, c, z, s); }
+static u32 WINAPI dv_SetRenderTarget(void* t, u32 a, u32 b) { InterlockedIncrement(&g_n_rt); return REAL(31, void*, u32, u32)(t, a, b); }
+static u32 WINAPI dv_DP(void* t, u32 a, u32 b, u32 c) { InterlockedIncrement(&g_n_dp); return REAL(70, void*, u32, u32, u32)(t, a, b, c); }
+static u32 WINAPI dv_DIP(void* t, u32 a, u32 b, u32 c, u32 d, u32 e) { InterlockedIncrement(&g_n_dip); return REAL(71, void*, u32, u32, u32, u32, u32)(t, a, b, c, d, e); }
+static u32 WINAPI dv_DPUP(void* t, u32 a, u32 b, u32 c, u32 d)
+{
+    static LONG logged_at;
+    static int in_frame;
+    LONG n = InterlockedIncrement(&g_n_dpup);
+    (void)n;
+    if ((g_presents == 400 || g_presents == 1000) && logged_at != g_presents) in_frame = 0, logged_at = g_presents;
+    if ((g_presents == 400 || g_presents == 1000) && in_frame < 3 && c) {
+        const float* v = (const float*)(uintptr_t)c;
+        const u32* w = (const u32*)(uintptr_t)c;
+        fprintf(stderr, "hotd3_ref: frame %ld DPUP type %u count %u stride %u: v0 %g %g %g %g | %08X %08X | v1 %g %g %g %g\n",
+                g_presents, a, b, d, v[0], v[1], v[2], v[3], w[4], w[5], v[d / 4], v[d / 4 + 1], v[d / 4 + 2], v[d / 4 + 3]);
+        fflush(stderr);
+        in_frame++;
+    }
+    return REAL(72, void*, u32, u32, u32, u32)(t, a, b, c, d);
+}
+static u32 WINAPI dv_DIPUP(void* t, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h) { InterlockedIncrement(&g_n_dipup); return REAL(73, void*, u32, u32, u32, u32, u32, u32, u32, u32)(t, a, b, c, d, e, f, g, h); }
+/* SetTexture (slot 61): at frames 400 and 1000, the first bound texture's level 0 described (format, size) and its
+ * bytes' range (IDirect3DTexture8: 14 GetLevelDesc, 16 LockRect, 17 UnlockRect) */
+static u32 WINAPI dv_SetTexture(void* t, u32 stage, u32 tex)
+{
+    static LONG done_at;
+    if (tex && (g_presents == 400 || g_presents == 1000) && done_at != g_presents) {
+        done_at = g_presents;
+        void** tv = *(void***)(uintptr_t)tex;
+        u32 desc[8] = {0};
+        ((u32(WINAPI*)(u32, u32, void*))tv[14])(tex, 0, desc);
+        struct { int pitch; const unsigned char* bits; } lr = {0, NULL};
+        u32 hr = ((u32(WINAPI*)(u32, u32, void*, const RECT*, u32))tv[16])(tex, 0, &lr, NULL, 0x10);
+        unsigned lo = 255, hi = 0;
+        if (!hr && lr.bits) {
+            for (u32 y = 0; y < desc[7] && y < 512; ++y)
+                for (int x = 0; x < lr.pitch && x < 2048; ++x) {
+                    unsigned b = lr.bits[(size_t)y * lr.pitch + x];
+                    if (b < lo) lo = b;
+                    if (b > hi) hi = b;
+                }
+            ((u32(WINAPI*)(u32, u32))tv[17])(tex, 0);
+        }
+        fprintf(stderr, "hotd3_ref: frame %ld SetTexture(%u): fmt %u pool %u %ux%u, lock 0x%08X, bytes %u..%u\n",
+                g_presents, stage, desc[0], desc[3], desc[6], desc[7], hr, lo, hi);
+        fflush(stderr);
+    }
+    return REAL(61, void*, u32, u32)(t, stage, tex);
+}
+
+static void hook_slot(void** vt, int i, void* fn)
+{
+    DWORD old;
+    if (VirtualProtect(&vt[i], sizeof(void*), PAGE_READWRITE, &old)) {
+        g_real[i] = vt[i];
+        vt[i] = fn;
+        VirtualProtect(&vt[i], sizeof(void*), old, &old);
+    }
+}
+
+/* The back buffer as the game drew it (HOTD3_SHOTS): every 150th frame, GetBackBuffer (device slot 16) ->
+ * LockRect (surface slot 9, read only) -> frame_NNNNN.bmp. X8R8G8B8 (the format the game asks for). */
+static void save_backbuffer(void* dev, LONG n)
+{
+    static char dir[MAX_PATH];
+    if (!dir[0] && !GetEnvironmentVariableA("HOTD3_SHOTS", dir, sizeof dir)) return;
+    void** vt = *(void***)dev;
+    void* surf = NULL;
+    if (((u32(WINAPI*)(void*, u32, u32, void**))vt[16])(dev, 0, 0, &surf) || !surf) return;
+    void** sv = *(void***)surf;
+    u32 desc[8] = {0};   /* D3DSURFACE_DESC (D3D8): Format, Type, Usage, Pool, Size, MultiSampleType, Width, Height */
+    ((u32(WINAPI*)(void*, void*))sv[8])(surf, desc);
+    struct { int pitch; void* bits; } lr = {0, NULL};
+    if (desc[0] == 22 /* X8R8G8B8 */ && !((u32(WINAPI*)(void*, void*, const RECT*, u32))sv[9])(surf, &lr, NULL, 0x10 /* READONLY */)) {
+        int w = (int)desc[6], h = (int)desc[7];
+        char path[MAX_PATH];
+        snprintf(path, sizeof path, "%s\\frame_%05ld.bmp", dir, n);
+        FILE* f = fopen(path, "wb");
+        if (f) {
+            BITMAPINFOHEADER bh = {sizeof bh, w, -h, 1, 32, BI_RGB};
+            BITMAPFILEHEADER fh = {0x4D42, (DWORD)(sizeof fh + sizeof bh + w * h * 4), 0, 0, (DWORD)(sizeof fh + sizeof bh)};
+            fwrite(&fh, sizeof fh, 1, f);
+            fwrite(&bh, sizeof bh, 1, f);
+            for (int y = 0; y < h; ++y) fwrite((const char*)lr.bits + (size_t)y * lr.pitch, (size_t)w * 4, 1, f);
+            fclose(f);
+        }
+        ((u32(WINAPI*)(void*))sv[10])(surf);
+    }
+    ((u32(WINAPI*)(void*))sv[2])(surf);
+}
+
+static u32 WINAPI dev_Present(void* t, u32 a, u32 b, u32 c, u32 d)
+{
+    LONG n = InterlockedIncrement(&g_presents);
+    if (n % 150 == 0) {
+        if (n == 300) {   /* the capture's own check: a red 64x64 square at (16,16) must show in frame_00300 */
+            RECT r = {16, 16, 80, 80};
+            g_real[36] ? REAL(36, void*, u32, u32, u32, u32, u32, u32)(t, 1, (u32)(uintptr_t)&r, 1, 0xFFFF0000u, 0, 0) : 0;
+        }
+        save_backbuffer(t, n);
+        fprintf(stderr, "hotd3_ref: frames %ld: textures %ld, Clear %ld (0x%08X), SetRenderTarget %ld, DP %ld, DIP %ld, DPUP %ld, DIPUP %ld\n",
+                n, InterlockedExchange(&g_n_tex, 0), InterlockedExchange(&g_n_clear, 0), g_clear_color,
+                InterlockedExchange(&g_n_rt, 0), InterlockedExchange(&g_n_dp, 0), InterlockedExchange(&g_n_dip, 0),
+                InterlockedExchange(&g_n_dpup, 0), InterlockedExchange(&g_n_dipup, 0));
+        fflush(stderr);
+    }
+    if (n == 1 || n % 300 == 0) {
+        fprintf(stderr, "hotd3_ref: Present #%ld at %lu ms\n", n, GetTickCount());
+        fflush(stderr);
+    }
+    return g_dev_present(t, a, b, c, d);
+}
+
 static u32 WINAPI d3_CreateDevice(void* t, u32 a, u32 d, u32 w, u32 f, u32 pp, u32 out)
 {
     u32* p = (u32*)(uintptr_t)pp;   /* D3DPRESENT_PARAMETERS (D3D8): [0] w [1] h [2] fmt [3] count [4] ms [5] swap
@@ -116,7 +240,53 @@ static u32 WINAPI d3_CreateDevice(void* t, u32 a, u32 d, u32 w, u32 f, u32 pp, u
         hr = D3D_REAL(15, void*, u32, u32, u32, u32, u32, u32)(t, a, d, w, f, pp, out);
         D3D_LOG("CreateDevice (again, back buffer not lockable)", hr, "type %u", d);
     }
-    return D3D_LOG("CreateDevice", hr, "type %u", d);
+    if (hr && d == 1) {   /* HAL still refused: which part it rejects (each change kept if it helps) */
+        u32 save[13];
+        memcpy(save, p, sizeof save);
+        p[2] = 22;   /* X8R8G8B8 instead of UNKNOWN (what HAL wanted: UNKNOWN was this host's forced-window change) */
+        p[10] |= save[10] & 1u ? 0 : 1u;   /* lockable again (valid without multisample): the frame captures read it */
+        hr = D3D_REAL(15, void*, u32, u32, u32, u32, u32, u32)(t, a, d, w, f, pp, out);
+        D3D_LOG("CreateDevice (HAL, back buffer X8R8G8B8)", hr, "hwnd 0x%X dev window 0x%X", w, p[6]);
+        if (hr) {
+            hr = D3D_REAL(15, void*, u32, u32, u32, u32, u32, u32)(t, a, d, w, (f & ~0x40u) | 0x20u, pp, out);
+            D3D_LOG("CreateDevice (HAL, software vertex processing)", hr, "flags 0x%X", (f & ~0x40u) | 0x20u);
+        }
+        if (hr) {
+            p[8] = 0;
+            hr = D3D_REAL(15, void*, u32, u32, u32, u32, u32, u32)(t, a, d, w, f, pp, out);
+            D3D_LOG("CreateDevice (HAL, no auto depth)", hr, "%s", "");
+        }
+        if (hr) {
+            hr = D3D_REAL(15, void*, u32, u32, u32, u32, u32, u32)(t, a, d, w, (f & ~0x44u) | 0x20u, pp, out);
+            D3D_LOG("CreateDevice (HAL, software VP, single-threaded, no depth)", hr, "%s", "");
+        }
+        if (hr) memcpy(p, save, sizeof save);
+    }
+    D3D_LOG("CreateDevice", hr, "type %u", d);
+    if (!hr && out && !g_dev_present) {
+        /* the device: Present counted (slot 15 of IDirect3DDevice8). Patched IN PLACE in the runtime's vtable: a
+         * copy made at CreateDevice had null slots the runtime fills later (LightEnable, slot 46, was null). */
+        void** vt = **(void****)(uintptr_t)out;
+        DWORD old;
+        if (VirtualProtect(&vt[15], sizeof(void*), PAGE_READWRITE, &old)) {
+            g_dev_present = (u32(WINAPI*)(void*, u32, u32, u32, u32))vt[15];
+            vt[15] = (void*)dev_Present;
+            VirtualProtect(&vt[15], sizeof(void*), old, &old);
+            fprintf(stderr, "hotd3_ref: Present hooked (vtable %p, real %p)\n", (void*)vt, (void*)g_dev_present);
+            hook_slot(vt, 20, (void*)dv_CreateTexture);
+            hook_slot(vt, 31, (void*)dv_SetRenderTarget);
+            hook_slot(vt, 36, (void*)dv_Clear);
+            hook_slot(vt, 61, (void*)dv_SetTexture);
+            hook_slot(vt, 70, (void*)dv_DP);
+            hook_slot(vt, 71, (void*)dv_DIP);
+            hook_slot(vt, 72, (void*)dv_DPUP);
+            hook_slot(vt, 73, (void*)dv_DIPUP);
+        } else {
+            fprintf(stderr, "hotd3_ref: Present not hooked (VirtualProtect error %lu)\n", GetLastError());
+        }
+        fflush(stderr);
+    }
+    return hr;
 }
 static void* g_d3d_proxy[16] = {
     d3_QueryInterface, d3_AddRef, d3_Release, d3_RegisterSoftwareDevice, d3_GetAdapterCount, d3_GetAdapterIdentifier,
@@ -139,6 +309,68 @@ static void shim_Direct3DCreate8(void)
     g_eax = (uint32_t)(uintptr_t)d3d;
     g_esp += 4 + 4;
 }
+
+/* First-chance native exceptions (HOTD3_TRACE_EXC=1): code, address and the module it is in, and the guest's last
+ * lifted function; native32's own callback faults (executing guest code) are left out. Logged, then passed on. */
+#include <psapi.h>
+static LONG WINAPI log_exceptions(EXCEPTION_POINTERS* e)
+{
+    const EXCEPTION_RECORD* r = e->ExceptionRecord;
+    uintptr_t at = (uintptr_t)r->ExceptionAddress;
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && at >= HOTD3_BASE && at < HOTD3_BASE + 0x6FD000)
+        return EXCEPTION_CONTINUE_SEARCH;   /* a callback into guest code: native32's trampoline */
+    if (r->ExceptionCode == 0x406D1388 || r->ExceptionCode == DBG_PRINTEXCEPTION_C)
+        return EXCEPTION_CONTINUE_SEARCH;   /* thread naming, OutputDebugString */
+    char mod[MAX_PATH] = "?";
+    HMODULE h = NULL;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)at, &h))
+        GetModuleFileNameA(h, mod, sizeof mod);
+    fprintf(stderr, "hotd3_ref: exception 0x%08lX at %p (%s +0x%lX), info %p %p, guest eip-ish 0x%08X esp 0x%08X\n",
+            r->ExceptionCode, (void*)at, strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod,
+            (unsigned long)(h ? at - (uintptr_t)h : 0),
+            r->NumberParameters > 0 ? (void*)r->ExceptionInformation[0] : NULL,
+            r->NumberParameters > 1 ? (void*)r->ExceptionInformation[1] : NULL, MEM32(g_esp), g_esp);
+    fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* The game's own setjmp / longjmp (its CRT is linked in; native32's eh32.c answers msvcrt's imported pair only).
+ * _setjmp3 at 0x535018 is native32's setjmp shim (it keeps the GUEST's registers and esp); longjmp at 0x534F9C is
+ * native32's longjmp with one difference: the setjmp call it resumes after is a direct `call 0x535018` (the lifter
+ * gave those sites a resume point: patches/pcrecomp-static-setjmp.patch). 4 setjmp and 6 longjmp sites, between
+ * 0x4D6000 and 0x4F0000. */
+#define HOTD3_SETJMP3 0x00535018u
+#define HOTD3_LONGJMP 0x00534F9Cu
+void native32_shim_setjmp(void);
+static int static_setjmp_site(uint32_t va)
+{
+    return MEM8(va - 5) == 0xE8 && va + MEM32(va - 4) == HOTD3_SETJMP3;
+}
+static void game_longjmp(void)
+{
+    uint32_t jb = MEM32(g_esp + 4), val = MEM32(g_esp + 8), esp = MEM32(jb + 16), func = MEM32(jb + 20);
+    recomp_ehframe_t* f = recomp_eh_owner(esp);
+    uint32_t resume = 0;
+    for (const uint32_t* r = f ? f->resume_at : NULL; r && *r && !resume; r++)
+        if (static_setjmp_site(*r)) resume = *r;
+    if (!resume) {
+        fprintf(stderr, "hotd3_ref: longjmp buffer 0x%08X (esp 0x%08X, sub_%08X): no lifted setjmp site to resume\n",
+                jb, esp, func);
+        fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 3);
+    }
+    if (trace_on())
+        fprintf(stderr, "hotd3_ref: longjmp to 0x%08X (value %u)\n", resume, val);
+    g_ebp = MEM32(jb), g_ebx = MEM32(jb + 4), g_edi = MEM32(jb + 8), g_esi = MEM32(jb + 12);
+    g_esp = esp;
+    g_eax = val ? val : 1;
+    recomp_eh_resume(f, resume);
+}
+
+/* The names the lifted code calls (scripts/generate_recomp.py renames the lifted bodies to *_lifted) */
+void sub_00535018(void) { native32_shim_setjmp(); }
+void sub_00534F9C(void) { game_longjmp(); }
 
 /* ChangeDisplaySettingsA: never changes the user's display; answered DISP_CHANGE_SUCCESSFUL (the game then runs in a
  * window at the desktop's mode, as CreateDevice is forced windowed). */
@@ -302,6 +534,8 @@ int main(int argc, char** argv)
     static char shots[MAX_PATH];
     if (GetEnvironmentVariableA("HOTD3_SHOTS", shots, sizeof shots))
         CreateThread(NULL, 0, shots_thread, shots, 0, NULL);
+    if (GetEnvironmentVariableA("HOTD3_TRACE_EXC", NULL, 0))
+        AddVectoredExceptionHandler(1, log_exceptions);
     /* profile\ beside this exe: the .reg the game's settings come from, and its saves */
     char self[MAX_PATH], profile[MAX_PATH], reg[MAX_PATH], save[MAX_PATH];
     GetModuleFileNameA(NULL, self, sizeof self);

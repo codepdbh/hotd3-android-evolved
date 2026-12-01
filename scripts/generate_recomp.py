@@ -22,6 +22,31 @@ from drive32 import lift_image  # noqa: E402
 # The revision this project is built against: "REVELATION No-CD" in Hotd3pc ArcadeMod's table (MD5
 # b8af47f16d5e43cddad8df0a6fdb46f5), already without SafeDisc's wrapper. Another revision has other addresses.
 KNOWN_SHA256 = {"31d11e6edf8096677ce85b4527cb17d830839f5aad66f1bb4ad39588314b869b": "EU, REVELATION No-CD"}
+# The CRT's setjmp is linked into the exe (not msvcrt's): 4 direct calls to _setjmp3 at 0x535018 (and 6 to longjmp at
+# 0x534F9C, replaced at run time by the host). Its callers get a resume point after the call
+# (patches/pcrecomp-static-setjmp.patch).
+STATIC_SETJMPS = (0x00535018,)
+# Lifted bodies the host answers itself: the lifted code calls them DIRECTLY as C functions (a dispatch-table
+# replacement would miss those calls), so each lifted definition is renamed sub_XXXXXXXX_lifted and the host defines
+# sub_XXXXXXXX. _setjmp3 / longjmp: they must save and restore the guest's registers and resume the lifted body
+# after its setjmp call, which only the runtime can do (native/desktop/host_native32.c, runtime for Android).
+HOST_REPLACED = (0x00535018, 0x00534F9C)
+
+
+def rename_host_replaced(out: str) -> int:
+    renamed = 0
+    for name in os.listdir(out):
+        if not (name.startswith("recomp_") and name.endswith(".c")) or name in ("recomp_dispatch.c", "recomp_part.c"):
+            continue
+        path = os.path.join(out, name)
+        text = open(path, encoding="latin1").read()
+        new = text
+        for va in HOST_REPLACED:
+            new = new.replace("void sub_%08X(void) {" % va, "void sub_%08X_lifted(void) {" % va)
+        if new != text:
+            renamed += sum(new.count("void sub_%08X_lifted(void) {" % va) for va in HOST_REPLACED)
+            open(path, "w", encoding="latin1", newline="\n").write(new)
+    return renamed
 
 
 def main() -> int:
@@ -35,7 +60,13 @@ def main() -> int:
         return 2
     os.makedirs(out, exist_ok=True)
     start = time.time()
-    stats, entries = lift_image(exe, catalog, out)
+    seeds_file = os.path.join(ROOT, "analysis", "functions", "seeds.json")
+    seeds = json.load(open(seeds_file)) if os.path.exists(seeds_file) else []
+    stats, entries = lift_image(exe, catalog, out, seeds=seeds, static_setjmps=STATIC_SETJMPS)
+    stats["host_replaced"] = rename_host_replaced(out)
+    if stats["host_replaced"] != len(HOST_REPLACED):
+        print(f"generate: expected {len(HOST_REPLACED)} host-replaced bodies, renamed {stats['host_replaced']}")
+        return 3
     with open(os.path.join(out, "recomp_funcs.h"), "w", newline="\n") as f:
         f.write("#pragma once\n#include <stdint.h>\n\n/* %d lifted entries */\n" % len(entries))
         for a in entries:

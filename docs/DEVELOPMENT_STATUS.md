@@ -1,13 +1,14 @@
 # Estado del desarrollo
 
-## Nivel demostrado: 2 de 12 (3 en curso)
+## Nivel demostrado: 3 de 12 (6 parcial)
 
 | Nivel | Estado | Evidencia |
 |---|---|---|
 | 1. Juego localizado y analizado | **hecho** | `GAME_BINARY_AUDIT.md` |
 | 2. Código x86 recompilado | **hecho** | 11 989 entradas, 7 177 funciones con cuerpo, 0 errores; compila con MSVC (x86) y enlaza: `build/desktop/hotd3_ref.exe` |
-| 3. Runtime funcional en escritorio | **en curso** | arranca el CRT, lee la configuración, crea la ventana y el dispositivo Direct3D 8 (referencia), busca las partidas y arranca hilos; termina con un fallo al acabar un hilo antes del primer frame |
-| 4–12 | sin empezar | |
+| 3. Runtime funcional en escritorio | **hecho** (build de referencia, Windows) | dispositivo Direct3D 8 HAL, carga los 20 AFS, los 7 vídeos y los zip, bucle principal a ~30 fps, sus tareas con setjmp/longjmp |
+| 6. Frames originales | **parcial** (escritorio) | la pantalla de aviso de epilepsia del juego, dibujada por su código recompilado; el vídeo de introducción sale verde (decodificador MPEG, ver KNOWN_ISSUES 4) |
+| 4, 5, 7–12 | sin empezar | |
 
 ## 2026-12-01
 
@@ -23,6 +24,12 @@ Hecho:
   - `MessageBoxA` registrado y respondido sin mostrarse.
   - Traza de las 16 llamadas de `IDirect3D8` (lo que el Direct3D 8 de Android tendrá que responder).
   - Ejecución en un escritorio oculto (`native32_headless`); para Direct3D con GPU hace falta el escritorio real: se usó una ventana de 656×539, sin pantalla completa.
+
+## 2026-12-01 (2)
+
+- setjmp/longjmp del CRT enlazado en el exe: el lifter da punto de reanudación a sus llamadas directas (`patches/pcrecomp-static-setjmp.patch`) y el host responde `sub_00535018` / `sub_00534F9C` (los cuerpos levantados se renombran: las llamadas directas no pasan por la tabla de despacho).
+- HAL: el host convertía la pantalla completa en ventana con back buffer `UNKNOWN`, que HAL rechaza; con X8R8G8B8 se crea. El dispositivo de referencia de Windows actual es NULLREF (no dibuja): por eso los frames salían negros.
+- Diagnóstico: traza de IDirect3D8, contadores de dibujo, captura del back buffer cada 150 frames (`HOTD3_SHOTS`), excepciones nativas (`HOTD3_TRACE_EXC`).
 
 ## Próximos pasos
 

@@ -7,7 +7,7 @@
 | 1. Juego localizado y analizado | **hecho** | `GAME_BINARY_AUDIT.md` |
 | 2. Código x86 recompilado | **hecho** | 11 989 entradas, 7 177 funciones con cuerpo, 0 errores; compila con MSVC (x86) y enlaza: `build/desktop/hotd3_ref.exe` |
 | 3. Runtime funcional en escritorio | **hecho** (build de referencia, Windows) | dispositivo Direct3D 8 HAL, carga los 20 AFS, los 7 vídeos y los zip, bucle principal a ~30 fps, sus tareas con setjmp/longjmp |
-| 6. Frames originales | **parcial** (escritorio) | la pantalla de aviso de epilepsia del juego, dibujada por su código recompilado; el vídeo de introducción sale verde (decodificador MPEG, ver KNOWN_ISSUES 4) |
+| 6. Frames originales | **parcial** (escritorio) | la pantalla de aviso de epilepsia y el vídeo de introducción (Sofdec, decodificado por el código recompilado); manchas verdes en zonas con movimiento (KNOWN_ISSUES 4) |
 | 4, 5, 7–12 | sin empezar | |
 
 ## 2026-12-01
@@ -27,14 +27,15 @@ Hecho:
 
 ## 2026-12-01 (2)
 
-- setjmp/longjmp del CRT enlazado en el exe: el lifter da punto de reanudación a sus llamadas directas (`patches/pcrecomp-static-setjmp.patch`) y el host responde `sub_00535018` / `sub_00534F9C` (los cuerpos levantados se renombran: las llamadas directas no pasan por la tabla de despacho).
+- setjmp/longjmp del CRT enlazado en el exe: el lifter da punto de reanudación a sus llamadas directas (`patches/pcrecomp-hotd3.patch`) y el host responde `sub_00535018` / `sub_00534F9C` (los cuerpos levantados se renombran: las llamadas directas no pasan por la tabla de despacho).
 - HAL: el host convertía la pantalla completa en ventana con back buffer `UNKNOWN`, que HAL rechaza; con X8R8G8B8 se crea. El dispositivo de referencia de Windows actual es NULLREF (no dibuja): por eso los frames salían negros.
 - Diagnóstico: traza de IDirect3D8, contadores de dibujo, captura del back buffer cada 150 frames (`HOTD3_SHOTS`), excepciones nativas (`HOTD3_TRACE_EXC`).
 
+- MMX del SSE en `lift32`: `pavgb`, `pavgw` (comprobadas contra la definición en 400 010 casos, 0 diferencias) y `pextrw r32, mm, imm`. El vídeo de introducción se decodifica.
+
 ## Próximos pasos
 
-1. Resolver el fallo al terminar el hilo (`KNOWN_ISSUES.md` 1) y llegar al primer frame en escritorio.
-2. Averiguar por qué el dispositivo HAL devuelve `D3DERR_INVALIDCALL` en este PC (el de referencia sí se crea).
-3. Implementar `pextrw` / `pavgb` / `pavgw` en el lifter (o usar `lift32_cpu`, que ya trae SSE empaquetado).
-4. Direct3D 8 → Vulkan para Android, partiendo de `xbox-recomp-suite/sdk/runtime/gpu` (MIT) y de la lista de llamadas trazadas.
+1. Manchas verdes del vídeo: otra instrucción MMX mal levantada en la compensación de movimiento (`KNOWN_ISSUES.md` 4); probar las funciones de Sofdec con `difftest` de PCRecomp.
+2. Llegar al menú del juego y a la primera escena en escritorio (entrada sintética de ratón).
+3. Direct3D 8 → Vulkan para Android, partiendo de `xbox-recomp-suite/sdk/runtime/gpu` (MIT) y de la lista de llamadas trazadas.
 5. DirectInput 8 y DirectSound 8 sobre SDL3; memoria de invitado en un host de 64 bits (`RECOMP_MEM_BASE`).

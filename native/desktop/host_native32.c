@@ -338,7 +338,7 @@ static LONG WINAPI log_exceptions(EXCEPTION_POINTERS* e)
 /* The game's own setjmp / longjmp (its CRT is linked in; native32's eh32.c answers msvcrt's imported pair only).
  * _setjmp3 at 0x535018 is native32's setjmp shim (it keeps the GUEST's registers and esp); longjmp at 0x534F9C is
  * native32's longjmp with one difference: the setjmp call it resumes after is a direct `call 0x535018` (the lifter
- * gave those sites a resume point: patches/pcrecomp-static-setjmp.patch). 4 setjmp and 6 longjmp sites, between
+ * gave those sites a resume point: patches/pcrecomp-hotd3.patch). 4 setjmp and 6 longjmp sites, between
  * 0x4D6000 and 0x4F0000. */
 #define HOTD3_SETJMP3 0x00535018u
 #define HOTD3_LONGJMP 0x00534F9Cu

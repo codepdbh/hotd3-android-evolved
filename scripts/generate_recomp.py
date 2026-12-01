@@ -24,7 +24,7 @@ from drive32 import lift_image  # noqa: E402
 KNOWN_SHA256 = {"31d11e6edf8096677ce85b4527cb17d830839f5aad66f1bb4ad39588314b869b": "EU, REVELATION No-CD"}
 # The CRT's setjmp is linked into the exe (not msvcrt's): 4 direct calls to _setjmp3 at 0x535018 (and 6 to longjmp at
 # 0x534F9C, replaced at run time by the host). Its callers get a resume point after the call
-# (patches/pcrecomp-static-setjmp.patch).
+# (patches/pcrecomp-hotd3.patch).
 STATIC_SETJMPS = (0x00535018,)
 # Lifted bodies the host answers itself: the lifted code calls them DIRECTLY as C functions (a dispatch-table
 # replacement would miss those calls), so each lifted definition is renamed sub_XXXXXXXX_lifted and the host defines

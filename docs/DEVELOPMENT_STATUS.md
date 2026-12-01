@@ -1,6 +1,6 @@
 # Estado del desarrollo
 
-## Nivel demostrado: 3 de 12 en Android-pendiente; en escritorio, frames 3D del juego (nivel 6)
+## Niveles demostrados: 1, 2, 3 y 6 en el build de referencia de escritorio; en Android, ninguno todavía (4 y 5 sin empezar)
 
 | Nivel | Estado | Evidencia |
 |---|---|---|

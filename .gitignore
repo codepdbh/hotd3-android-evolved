@@ -1,0 +1,27 @@
+# The game and everything derived from it stay on this machine
+/upstream/
+/recomp/generated/
+/analysis/functions/*.json
+/analysis/functions/*.log
+/analysis/pe/*.json
+/build/
+/out/
+/dist/
+/android/**/build/
+/android/.gradle/
+/android/local.properties
+*.apk
+*.afs
+*.AFS
+*.sfd
+*.SFD
+*.aif
+*.exe
+*.dll
+*.sys
+*.zip
+*.jks
+*.p12
+*.keystore
+.env
+/build-desktop-run.txt

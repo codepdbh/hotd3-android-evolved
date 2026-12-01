@@ -1,13 +1,13 @@
 # Estado del desarrollo
 
-## Nivel demostrado: 3 de 12 (6 parcial)
+## Nivel demostrado: 3 de 12 en Android-pendiente; en escritorio, frames 3D del juego (nivel 6)
 
 | Nivel | Estado | Evidencia |
 |---|---|---|
 | 1. Juego localizado y analizado | **hecho** | `GAME_BINARY_AUDIT.md` |
 | 2. Código x86 recompilado | **hecho** | 11 989 entradas, 7 177 funciones con cuerpo, 0 errores; compila con MSVC (x86) y enlaza: `build/desktop/hotd3_ref.exe` |
 | 3. Runtime funcional en escritorio | **hecho** (build de referencia, Windows) | dispositivo Direct3D 8 HAL, carga los 20 AFS, los 7 vídeos y los zip, bucle principal a ~30 fps, sus tareas con setjmp/longjmp |
-| 6. Frames originales | **parcial** (escritorio) | la pantalla de aviso de epilepsia y el vídeo de introducción (Sofdec, decodificado por el código recompilado); manchas verdes en zonas con movimiento (KNOWN_ISSUES 4) |
+| 6. Frames originales | **hecho en escritorio** | aviso de epilepsia, vídeo de introducción (con manchas verdes, KNOWN_ISSUES 4), attract con "NOW LOADING" / "PRESS START BUTTON", y la demo de instrucciones en 3D: escenario, zombis animados, escopeta y HUD (~33 fps, 180 s sin fallos) |
 | 4, 5, 7–12 | sin empezar | |
 
 ## 2026-12-01
@@ -33,9 +33,11 @@ Hecho:
 
 - MMX del SSE en `lift32`: `pavgb`, `pavgw` (comprobadas contra la definición en 400 010 casos, 0 diferencias) y `pextrw r32, mm, imm`. El vídeo de introducción se decodifica.
 
+- 1 225 métodos de 207 tablas virtuales (`vtable_scan.py` de PCRecomp) añadidos como semillas: la demo 3D llamaba a dos métodos que el catálogo no tenía (`0x45D280`, `0x45FEB0`). 11 905 entradas, 7 221 funciones con cuerpo.
+
 ## Próximos pasos
 
 1. Manchas verdes del vídeo: otra instrucción MMX mal levantada en la compensación de movimiento (`KNOWN_ISSUES.md` 4); probar las funciones de Sofdec con `difftest` de PCRecomp.
-2. Llegar al menú del juego y a la primera escena en escritorio (entrada sintética de ratón).
+2. Entrada: pulsar Start y jugar la primera escena en escritorio (DirectInput 8 sintético).
 3. Direct3D 8 → Vulkan para Android, partiendo de `xbox-recomp-suite/sdk/runtime/gpu` (MIT) y de la lista de llamadas trazadas.
 5. DirectInput 8 y DirectSound 8 sobre SDL3; memoria de invitado en un host de 64 bits (`RECOMP_MEM_BASE`).

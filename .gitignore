@@ -8,6 +8,7 @@
 /out/
 /dist/
 /android/**/build/
+/android/**/.cxx/
 /android/.gradle/
 /android/local.properties
 *.apk
@@ -25,3 +26,4 @@
 *.keystore
 .env
 /build-desktop-run.txt
+/.work/

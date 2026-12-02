@@ -77,13 +77,17 @@ static void dev_GetDeviceState(void)
     unsigned char* out = APTR(2);
     if (!out) RET(DIERR_INVALIDPARAM, 3);
     memset(out, 0, n);
+    { static int seen[3]; uint32_t k = MEM32(d + O_KIND); if (k < 3 && !seen[k]) { seen[k] = 1; fprintf(stderr, "[dinput8] first GetDeviceState of the %s (%u bytes)\n", k == K_KEYBOARD ? "keyboard" : "mouse", n); } }
     if (MEM32(d + O_KIND) == K_KEYBOARD) {
         for (uint32_t i = 0; i < n && i < 256; i++) out[i] = hotd3_input.keys[i] ? 0x80 : 0;
+        { static int said; for (uint32_t i = 0; i < 256 && !said; i++) if (hotd3_input.keys[i]) { said = 1; fprintf(stderr, "[dinput8] the game read key 0x%02X down\n", i); } }
     } else if (n >= 16) {
         int32_t dx, dy;
         hotd3_input_take_mouse_delta(&dx, &dy);
         memcpy(out, &dx, 4), memcpy(out + 4, &dy, 4);
-        for (uint32_t b = 0; b < 4 && 12 + b < n; b++) out[12 + b] = hotd3_input.mouse_buttons & (1u << b) ? 0x80 : 0;
+        uint32_t buttons = hotd3_input.mouse_buttons | __atomic_exchange_n(&hotd3_input.mouse_pressed, 0, __ATOMIC_ACQ_REL);
+        for (uint32_t b = 0; b < 4 && 12 + b < n; b++) out[12 + b] = buttons & (1u << b) ? 0x80 : 0;
+        { static int said; if (!said && hotd3_input.mouse_buttons) { said = 1; fprintf(stderr, "[dinput8] the game read mouse buttons 0x%X\n", hotd3_input.mouse_buttons); } }
     }
     RET(DI_OK, 3);
 }

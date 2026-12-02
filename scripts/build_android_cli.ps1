@@ -32,7 +32,7 @@ if ($jobs) { $jobs | Wait-Job | Receive-Job; $jobs | Remove-Job }
 # runtime: win32hle core without its SDL2 files, and this port's
 $skip = 'dsound', 'gdidc', 'present', 'screen', 'host'
 $sources = @(Get-ChildItem "$hle/*.c" | Where-Object { $_.Name -notmatch '_selftest' -and $_.BaseName -notin $skip }) +
-           @(Get-ChildItem (Join-Path $root 'runtime') -Recurse -Filter *.c)
+           @(Get-ChildItem (Join-Path $root 'runtime') -Recurse -Filter *.c | Where-Object { $_.BaseName -notin 'android_main', 'd3d8_backend_gles' })   # (those two: the APK's, with SDL3 and GLES)
 foreach ($f in $sources) {
     $o = Join-Path $objRt ($f.BaseName + '.o')
     & $cc.FullName $target -O2 -w -fPIC -c @inc $f.FullName -o $o

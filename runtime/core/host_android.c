@@ -23,6 +23,7 @@ void hotd3_dsound8_register(void);
 void hotd3_diag_register(void);
 void hotd3_gdi_register(void);
 void hotd3_kernel_extra_register(void);
+void hotd3_cursor_register(void);
 
 #define HKLM 0x80000002u
 static const char* const SETTINGS = "Software\\SEGA\\hod3\\Settings";
@@ -32,8 +33,9 @@ static void seed_registry(void)
     hle_reg_set_dword(HKLM, SETTINGS, "Played", 1);
     hle_reg_set_string(HKLM, SETTINGS, "Path", "D:");
     hle_reg_set_dword(HKLM, SETTINGS, "Language", 0);
-    hle_reg_set_dword(HKLM, SETTINGS, "CtrlType1p", 0);   /* the mouse: touch becomes the mouse */
-    hle_reg_set_dword(HKLM, SETTINGS, "CtrlType2p", 1);
+    /* The game's settings reader uses type 1 for MouseShoot/MouseReload and type 0 for keyboard bindings. */
+    hle_reg_set_dword(HKLM, SETTINGS, "CtrlType1p", 1);
+    hle_reg_set_dword(HKLM, SETTINGS, "CtrlType2p", 0);
     hle_reg_set_dword(HKLM, SETTINGS, "MouseShoot", 0);
     hle_reg_set_dword(HKLM, SETTINGS, "MouseReload", 1);
     static const char* const keys[] = {"Shoot", "Reload", "Up", "Down", "Left", "Right", "Start", "Center"};
@@ -62,6 +64,7 @@ static void register_modules(void)
     hotd3_diag_register();   /* first: its names win over win32hle's */
     hotd3_gdi_register();
     hotd3_kernel_extra_register();
+    hotd3_cursor_register();
     /* win32hle's own (recomp_host_init's list without the SDL2-based gdidc, dsound, bink and mss) */
     win32hle_register(win32hle_kernel32);
     win32hle_register(win32hle_kernel32_ext);

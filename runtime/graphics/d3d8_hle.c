@@ -29,6 +29,12 @@ static int logging(void) { if (g_log < 0) g_log = getenv("HOTD3_D3D_LOG") != NUL
 /* First call of each method, by name (the shim table's names), always; every call with HOTD3_D3D_LOG */
 #define FIRST(name) do { static int seen; if (!seen || logging()) { seen = 1; fprintf(stderr, "[d3d8] %s\n", name); } } while (0)
 
+/* the profile's tables (HOTD3_D3D_PROFILE, below) */
+typedef struct { uint32_t key, count; } prof_t;
+static prof_t g_prof_fvf[64], g_prof_rs[1024], g_prof_tss[1024], g_prof_fmt[64], g_prof_prim[64], g_prof_light[16];
+static void prof_add(prof_t* t, int cap, uint32_t key);
+static void set_default_states(void);
+
 static uint32_t g_vt_d3d, g_vt_dev, g_vt_tex, g_vt_surf, g_vt_vb, g_vt_ib;
 static uint32_t g_device, g_backbuffer, g_depth;
 d3d8_stats_t d3d8_stats;
@@ -71,6 +77,14 @@ static void level_layout(uint32_t f, uint32_t w, uint32_t h, uint32_t* pitch, ui
         *pitch = w * bytes_per_pixel(f);
         *rows = h;
     }
+}
+
+static uint32_t rect_offset(uint32_t rect, uint32_t format, uint32_t pitch)
+{
+    if (!rect) return 0;
+    uint32_t x = MEM32(rect), y = MEM32(rect + 4);
+    if (is_dxt(format)) return (y / 4) * pitch + (x / 4) * (format == 0x31545844u ? 8 : 16);
+    return y * pitch + x * bytes_per_pixel(format);
 }
 
 static void com_AddRef(void) { uint32_t o = A32(0); RET(++MEM32(o + O_REF), 1); }
@@ -200,6 +214,7 @@ static void d3_CreateDevice(void)
         uint32_t pitch = w * 4, data = hle_va(hle_alloc(pitch * h));
         g_backbuffer = new_surface(w, h, 22, 1 /* RENDERTARGET */, 0, data, pitch, 0, 0);
         g_depth = new_surface(w, h, MEM32(pp + 36) ? MEM32(pp + 36) : 75, 2 /* DEPTHSTENCIL */, 0, 0, 0, 0, 0);
+        set_default_states();
         d3d8_backend_init(w, h);
     }
     MEM32(out) = g_device;
@@ -238,6 +253,7 @@ static void dv_CreateTexture(void)
         MEM32(e) = hle_va(hle_alloc(pitch * rows)), MEM32(e + 4) = pitch, MEM32(e + 8) = lw, MEM32(e + 12) = lh;
     }
     MEM32(t + O_BACKEND) = d3d8_backend_texture_new(t, w, h, levels, fmt);
+    prof_add(g_prof_fmt, 64, fmt);
     d3d8_stats.textures++;
     MEM32(out) = t;
     RET(D3D_OK, 8);
@@ -285,10 +301,7 @@ static void tx_LockRect(void)
     uint32_t t = A32(0), l = A32(1), lr = A32(2), r = A32(3);
     if (l >= MEM32(t + O_LEVELS) || !lr) RET(D3DERR_INVALIDCALL, 5);
     uint32_t e = t + O_LEVELDATA + l * 16, pitch = MEM32(e + 4), data = MEM32(e);
-    if (r) {   /* RECT left, top: the pointer at that pixel (DXT: at that block) */
-        uint32_t x = MEM32(r), y = MEM32(r + 4), f = MEM32(t + O_FMT);
-        data += is_dxt(f) ? (y / 4) * pitch + (x / 4) * (f == 0x31545844u ? 8 : 16) : y * pitch + x * bytes_per_pixel(f);
-    }
+    data += rect_offset(r, MEM32(t + O_FMT), pitch);
     MEM32(lr) = pitch, MEM32(lr + 4) = data;
     RET(D3D_OK, 5);
 }
@@ -338,7 +351,7 @@ static void sf_LockRect(void)
     FIRST("IDirect3DSurface8::LockRect");
     uint32_t s = A32(0), lr = A32(1), r = A32(2), data = MEM32(s + O_DATA), pitch = MEM32(s + O_PITCH);
     if (!lr || !data) RET(D3DERR_INVALIDCALL, 4);
-    if (r) data += MEM32(r + 4) * pitch + MEM32(r) * bytes_per_pixel(MEM32(s + O_FMT));
+    data += rect_offset(r, MEM32(s + O_FMT), pitch);
     MEM32(lr) = pitch, MEM32(lr + 4) = data;
     RET(D3D_OK, 4);
 }
@@ -382,10 +395,82 @@ static void ib_GetDesc(void)
     RET(D3D_OK, 2);
 }
 
+/* --- profile (HOTD3_D3D_PROFILE=<frames>): every distinct value the game uses, printed at that frame ------------ */
+static void prof_add(prof_t* t, int cap, uint32_t key)
+{
+    for (int i = 0; i < cap; i++) {
+        if (t[i].count && t[i].key == key) { t[i].count++; return; }
+        if (!t[i].count) { t[i].key = key, t[i].count = 1; return; }
+    }
+}
+static void prof_dump(const char* name, const prof_t* t, int cap, int split)
+{
+    fprintf(stderr, "[d3d8 profile] %s:", name);
+    for (int i = 0; i < cap && t[i].count; i++)
+        if (split) fprintf(stderr, " %u=%u(%u)", t[i].key >> 16, t[i].key & 0xFFFF, t[i].count);
+        else fprintf(stderr, " 0x%X(%u)", t[i].key, t[i].count);
+    fprintf(stderr, "\n");
+}
+static int g_prof_at = -1;
+static void prof_frame(void)
+{
+    if (g_prof_at < 0) { const char* e = getenv("HOTD3_D3D_PROFILE"); g_prof_at = e ? atoi(e) : 0; }
+    if (g_prof_at && d3d8_stats.frames == (uint64_t)g_prof_at) {
+        prof_dump("FVF", g_prof_fvf, 64, 0);
+        prof_dump("primitive type", g_prof_prim, 64, 0);
+        prof_dump("texture format", g_prof_fmt, 64, 0);
+        prof_dump("light type", g_prof_light, 16, 0);
+        prof_dump("render state=value", g_prof_rs, 1024, 1);
+        prof_dump("stage*32+state=value", g_prof_tss, 1024, 1);
+    }
+}
+
 /* --- IDirect3DDevice8: state ---------------------------------------------------------------------------------- */
 static uint32_t g_rs[256], g_tss[8][32], g_tex[8], g_vs, g_ps, g_stream_vb[16], g_stream_stride[16], g_ib, g_ib_base;
 static float g_xf[512][16];
+static float g_lights[8][26], g_material[17];
+static uint32_t g_light_on[8];
 static uint32_t g_viewport[6];
+
+/* Direct3D 8's defaults (the SDK's tables): the game sets only what it changes */
+static void set_default_states(void)
+{
+    memset(g_rs, 0, sizeof g_rs);
+    g_rs[7] = 1;                /* ZENABLE (an auto depth buffer) */
+    g_rs[8] = 3;                /* FILLMODE solid */
+    g_rs[9] = 2;                /* SHADEMODE gouraud */
+    g_rs[14] = 1;               /* ZWRITEENABLE */
+    g_rs[16] = 1;               /* LASTPIXEL */
+    g_rs[19] = 2, g_rs[20] = 1; /* SRCBLEND one, DESTBLEND zero */
+    g_rs[22] = 3;               /* CULLMODE ccw */
+    g_rs[23] = 4;               /* ZFUNC lessequal */
+    g_rs[25] = 8;               /* ALPHAFUNC always */
+    g_rs[53] = g_rs[54] = g_rs[55] = 1;   /* STENCIL ops keep */
+    g_rs[56] = 8;               /* STENCILFUNC always */
+    g_rs[58] = g_rs[59] = 0xFFFFFFFFu;    /* STENCILMASK, STENCILWRITEMASK */
+    g_rs[60] = 0xFFFFFFFFu;     /* TEXTUREFACTOR */
+    g_rs[136] = 1;              /* CLIPPING */
+    g_rs[137] = 1;              /* LIGHTING */
+    g_rs[141] = 1;              /* COLORVERTEX */
+    g_rs[143] = 0;              /* NORMALIZENORMALS */
+    g_rs[145] = 1, g_rs[146] = 2, g_rs[147] = 0, g_rs[148] = 0;   /* material sources: color1, color2, material, material */
+    g_rs[168] = 0xF;            /* COLORWRITEENABLE */
+    float one = 1.0f;
+    memcpy(&g_rs[37], &one, 4); /* FOGEND 1.0 */
+    memcpy(&g_rs[38], &one, 4); /* FOGDENSITY 1.0 */
+    memset(g_tss, 0, sizeof g_tss);
+    for (int i = 0; i < 8; i++) {
+        g_tss[i][1] = i ? 1 : 4;            /* COLOROP: modulate on stage 0, disable after */
+        g_tss[i][2] = 2, g_tss[i][3] = 1;   /* COLORARG1 texture, COLORARG2 current */
+        g_tss[i][4] = i ? 1 : 2;            /* ALPHAOP: selectarg1 on stage 0 */
+        g_tss[i][5] = 2, g_tss[i][6] = 1;
+        g_tss[i][11] = (uint32_t)i;         /* TEXCOORDINDEX */
+        g_tss[i][13] = g_tss[i][14] = g_tss[i][25] = 1;   /* ADDRESSU/V/W wrap */
+        g_tss[i][16] = g_tss[i][17] = 1;    /* MAG/MINFILTER point */
+    }
+    for (int i = 0; i < 512; i++)   /* every transform: identity */
+        for (int k = 0; k < 16; k++) g_xf[i][k] = (k % 5) == 0 ? 1.0f : 0.0f;
+}
 
 static void dv_TestCooperativeLevel(void) { RET(D3D_OK, 1); }
 static void dv_GetAvailableTextureMem(void) { RET(512u << 20, 1); }
@@ -395,6 +480,7 @@ static void dv_GetDisplayMode(void) { uint32_t m = A32(1); if (m) MEM32(m) = 640
 static void dv_Present(void)
 {
     d3d8_stats.frames++;
+    prof_frame();
     d3d8_backend_present();
     RET(D3D_OK, 5);
 }
@@ -415,15 +501,15 @@ static void dv_GetTransform(void) { uint32_t s = A32(1), m = A32(2); if (s < 512
 OK_METHOD(dv_MultiplyTransform, "IDirect3DDevice8::MultiplyTransform", 3)
 static void dv_SetViewport(void) { if (A32(1)) memcpy(g_viewport, hle_ptr(A32(1)), 24); RET(D3D_OK, 2); }
 static void dv_GetViewport(void) { if (A32(1)) memcpy(hle_ptr(A32(1)), g_viewport, 24); RET(D3D_OK, 2); }
-OK_METHOD(dv_SetMaterial, "IDirect3DDevice8::SetMaterial", 2)
+static void dv_SetMaterial(void) { FIRST("IDirect3DDevice8::SetMaterial"); if (A32(1)) memcpy(g_material, hle_ptr(A32(1)), 68); RET(D3D_OK, 2); }
 OK_METHOD(dv_GetMaterial, "IDirect3DDevice8::GetMaterial", 2)
-OK_METHOD(dv_SetLight, "IDirect3DDevice8::SetLight", 3)
+static void dv_SetLight(void) { FIRST("IDirect3DDevice8::SetLight"); uint32_t i = A32(1); if (A32(2)) { prof_add(g_prof_light, 16, MEM32(A32(2))); if (i < 8) memcpy(g_lights[i], hle_ptr(A32(2)), 104); } RET(D3D_OK, 3); }
 OK_METHOD(dv_GetLight, "IDirect3DDevice8::GetLight", 3)
-OK_METHOD(dv_LightEnable, "IDirect3DDevice8::LightEnable", 3)
+static void dv_LightEnable(void) { FIRST("IDirect3DDevice8::LightEnable"); if (A32(1) < 8) g_light_on[A32(1)] = A32(2); RET(D3D_OK, 3); }
 OK_METHOD(dv_GetLightEnable, "IDirect3DDevice8::GetLightEnable", 3)
 OK_METHOD(dv_SetClipPlane, "IDirect3DDevice8::SetClipPlane", 3)
 OK_METHOD(dv_GetClipPlane, "IDirect3DDevice8::GetClipPlane", 3)
-static void dv_SetRenderState(void) { uint32_t s = A32(1); if (s < 256) g_rs[s] = A32(2); RET(D3D_OK, 3); }
+static void dv_SetRenderState(void) { uint32_t s = A32(1); if (s < 256) g_rs[s] = A32(2); prof_add(g_prof_rs, 1024, s << 16 | (A32(2) & 0xFFFFu)); RET(D3D_OK, 3); }
 static void dv_GetRenderState(void) { uint32_t s = A32(1); if (A32(2)) MEM32(A32(2)) = s < 256 ? g_rs[s] : 0; RET(D3D_OK, 3); }
 OK_METHOD(dv_BeginStateBlock, "IDirect3DDevice8::BeginStateBlock", 1)
 static void dv_EndStateBlock(void) { FIRST("IDirect3DDevice8::EndStateBlock"); if (A32(1)) MEM32(A32(1)) = 1; RET(D3D_OK, 2); }
@@ -436,7 +522,7 @@ OK_METHOD(dv_GetClipStatus, "IDirect3DDevice8::GetClipStatus", 2)
 static void dv_GetTexture(void) { uint32_t s = A32(1); if (A32(2)) MEM32(A32(2)) = s < 8 ? g_tex[s] : 0; RET(D3D_OK, 3); }
 static void dv_SetTexture(void) { uint32_t s = A32(1); if (s < 8) g_tex[s] = A32(2); RET(D3D_OK, 3); }
 static void dv_GetTextureStageState(void) { uint32_t s = A32(1), t = A32(2); if (A32(3)) MEM32(A32(3)) = s < 8 && t < 32 ? g_tss[s][t] : 0; RET(D3D_OK, 4); }
-static void dv_SetTextureStageState(void) { uint32_t s = A32(1), t = A32(2); if (s < 8 && t < 32) g_tss[s][t] = A32(3); RET(D3D_OK, 4); }
+static void dv_SetTextureStageState(void) { uint32_t s = A32(1), t = A32(2); if (s < 8 && t < 32) g_tss[s][t] = A32(3); prof_add(g_prof_tss, 1024, (s * 32 + t) << 16 | (A32(3) & 0xFFFFu)); RET(D3D_OK, 4); }
 static void dv_ValidateDevice(void) { if (A32(1)) MEM32(A32(1)) = 1; RET(D3D_OK, 2); }
 OK_METHOD(dv_GetInfo, "IDirect3DDevice8::GetInfo", 4)
 OK_METHOD(dv_SetPaletteEntries, "IDirect3DDevice8::SetPaletteEntries", 3)
@@ -447,6 +533,7 @@ OK_METHOD(dv_GetCurrentTexturePalette, "IDirect3DDevice8::GetCurrentTexturePalet
 /* --- drawing -------------------------------------------------------------------------------------------------- */
 static d3d8_state_t draw_state(void)
 {
+    prof_add(g_prof_fvf, 64, g_vs);
     d3d8_state_t s;
     s.render_state = g_rs;
     s.stage_state = &g_tss[0][0];
@@ -455,12 +542,15 @@ static d3d8_state_t draw_state(void)
     s.viewport = g_viewport;
     s.fvf = g_vs;
     s.pixel_shader = g_ps;
+    s.lights = &g_lights[0][0];
+    s.light_on = g_light_on;
+    s.material = g_material;
     return s;
 }
 static void dv_DrawPrimitive(void)
 {
     FIRST("IDirect3DDevice8::DrawPrimitive");
-    d3d8_stats.dp++;
+    d3d8_stats.dp++; prof_add(g_prof_prim, 64, A32(1));
     uint32_t vb = g_stream_vb[0];
     d3d8_state_t s = draw_state();
     if (vb) d3d8_backend_draw(&s, A32(1), A32(3), hle_ptr(MEM32(vb + O_DATA)), g_stream_stride[0], A32(2), NULL, 0, 0);
@@ -469,7 +559,7 @@ static void dv_DrawPrimitive(void)
 static void dv_DrawIndexedPrimitive(void)
 {
     FIRST("IDirect3DDevice8::DrawIndexedPrimitive");
-    d3d8_stats.dip++;
+    d3d8_stats.dip++; prof_add(g_prof_prim, 64, A32(1));
     uint32_t vb = g_stream_vb[0], ib = g_ib;
     d3d8_state_t s = draw_state();
     if (vb && ib)
@@ -480,7 +570,7 @@ static void dv_DrawIndexedPrimitive(void)
 static void dv_DrawPrimitiveUP(void)
 {
     FIRST("IDirect3DDevice8::DrawPrimitiveUP");
-    d3d8_stats.dpup++;
+    d3d8_stats.dpup++; prof_add(g_prof_prim, 64, A32(1));
     d3d8_state_t s = draw_state();
     d3d8_backend_draw(&s, A32(1), A32(2), APTR(3), A32(4), 0, NULL, 0, 0);
     RET(D3D_OK, 5);
@@ -488,7 +578,7 @@ static void dv_DrawPrimitiveUP(void)
 static void dv_DrawIndexedPrimitiveUP(void)
 {
     FIRST("IDirect3DDevice8::DrawIndexedPrimitiveUP");
-    d3d8_stats.dipup++;
+    d3d8_stats.dipup++; prof_add(g_prof_prim, 64, A32(1));
     d3d8_state_t s = draw_state();
     d3d8_backend_draw(&s, A32(1), A32(4), APTR(7), A32(8), 0, APTR(5), A32(6) == 102 ? 4 : 2, 0);
     RET(D3D_OK, 9);

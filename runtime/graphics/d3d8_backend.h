@@ -13,6 +13,9 @@ typedef struct {
     const float* transforms;        /* [512][16] D3DTRANSFORMSTATETYPE -> matrix (WORLD = 256, VIEW = 2, PROJECTION = 3) */
     const uint32_t* viewport;       /* X, Y, Width, Height, MinZ (float), MaxZ (float) */
     uint32_t fvf;                   /* the FVF (SetVertexShader with an FVF) or a shader handle */
+    const float* lights;            /* [8][26] D3DLIGHT8 as floats (Type at [0] is an integer) */
+    const uint32_t* light_on;       /* [8] LightEnable */
+    const float* material;          /* D3DMATERIAL8: diffuse, ambient, specular, emissive (rgba each), power */
     uint32_t pixel_shader;
 } d3d8_state_t;
 
@@ -32,5 +35,6 @@ void d3d8_backend_clear(uint32_t flags, uint32_t color, uint32_t z_bits, uint32_
 void d3d8_backend_draw(const d3d8_state_t* s, uint32_t type, uint32_t count, const void* vertices, uint32_t stride,
                        uint32_t base_vertex, const void* indices, uint32_t index_size, uint32_t first_index);
 void d3d8_backend_present(void);
+/* the bytes behind a guest texture object's level, for a backend that keeps its own copies (see d3d8_hle.c) */
 
 #endif

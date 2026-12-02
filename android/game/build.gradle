@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+// SDL3 (zlib), the same pinned release as the other Android Evolved ports: scripts/setup.ps1 puts it in .work/deps.
+def sdl = rootProject.file('../.work/deps/SDL3-3.4.18')
+
+android {
+    namespace 'com.codepdbh.hotd3evolved'
+    compileSdk 35
+    ndkVersion '28.2.13676358'
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        applicationId 'com.codepdbh.hotd3evolved'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static', "-DHOTD3_SDL3_DIR=${sdl.absolutePath}"
+                targets 'main', 'SDL3-shared'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // the lifted game is 42 MB of C: Release-level code generation for it in both build types
+            externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } }
+        }
+        release {
+            minifyEnabled false
+            externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path '../../native/android/CMakeLists.txt'
+            version '3.30.5'
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += [new File(sdl, 'android-project/app/src/main/java')]
+        }
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging = false }
+    }
+}

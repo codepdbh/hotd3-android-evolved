@@ -30,8 +30,96 @@ static uint64_t now_ms(void)
 static uint64_t t0_of(uint32_t b) { uint64_t t; memcpy(&t, hle_ptr(b + O_T0), 8); return t; }
 static void set_t0(uint32_t b, uint64_t t) { memcpy(hle_ptr(b + O_T0), &t, 8); }
 
+/* --- the mixer --------------------------------------------------------------------------------------------------
+ * Every secondary buffer is a voice. While a mixer runs (hotd3_dsound_mix, called by the platform's audio stream),
+ * it alone moves a playing voice's position, so the play cursor the game (and CRI ADX) reads is what has really been
+ * played; without one (the adb test build) the cursor follows the clock (play_position below). */
+#include <math.h>
+#include <pthread.h>
+#define MAX_VOICES 256
+static struct { uint32_t buf; double pos; } g_voice[MAX_VOICES];
+static int g_nvoice;
+static pthread_mutex_t g_mix_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int g_mixing;   /* a mixer has run: positions are its */
+
+static int voice_of(uint32_t b)
+{
+    for (int i = 0; i < g_nvoice; i++) if (g_voice[i].buf == b) return i;
+    return -1;
+}
+static void voice_add(uint32_t b)
+{
+    pthread_mutex_lock(&g_mix_lock);
+    if (g_nvoice < MAX_VOICES) g_voice[g_nvoice].buf = b, g_voice[g_nvoice].pos = 0, g_nvoice++;
+    pthread_mutex_unlock(&g_mix_lock);
+}
+static void voice_remove(uint32_t b)
+{
+    pthread_mutex_lock(&g_mix_lock);
+    int i = voice_of(b);
+    if (i >= 0) g_voice[i] = g_voice[--g_nvoice];
+    pthread_mutex_unlock(&g_mix_lock);
+}
+static void voice_seek(uint32_t b, uint32_t pos)
+{
+    pthread_mutex_lock(&g_mix_lock);
+    int i = voice_of(b);
+    if (i >= 0) g_voice[i].pos = pos;
+    pthread_mutex_unlock(&g_mix_lock);
+}
+
+static float db_gain(int32_t hundredths) { return hundredths >= 0 ? 1.0f : hundredths <= -10000 ? 0.0f : powf(10.0f, (float)hundredths / 2000.0f); }
+
+/* Mix every playing voice into out (stereo float, frames at rate), adding to what is there. */
+void hotd3_dsound_mix(float* out, int frames, int rate)
+{
+    g_mixing = 1;
+    pthread_mutex_lock(&g_mix_lock);
+    for (int v = 0; v < g_nvoice; v++) {
+        uint32_t b = g_voice[v].buf, size = MEM32(b + O_SIZE), state = MEM32(b + O_PLAY);
+        if (!state || !size || !MEM32(b + O_DATA)) continue;
+        uint32_t ch = MEM16(b + O_FMT + 2) ? MEM16(b + O_FMT + 2) : 1, bits = MEM16(b + O_FMT + 14), align = MEM16(b + O_FMT + 12);
+        if (!align) align = ch * (bits / 8 ? bits / 8 : 1);
+        const uint8_t* data = (const uint8_t*)hle_ptr(MEM32(b + O_DATA));
+        double step = (double)MEM32(b + O_FREQ) / rate, pos = g_voice[v].pos / align;   /* in frames */
+        uint32_t nframes = size / align;
+        float gain = db_gain((int32_t)MEM32(b + O_VOL)), pan = (float)(int32_t)MEM32(b + O_PAN);
+        float gl = gain * (pan > 0 ? db_gain((int32_t)-pan) : 1.0f), gr = gain * (pan < 0 ? db_gain((int32_t)pan) : 1.0f);
+        for (int i = 0; i < frames; i++) {
+            uint32_t f = (uint32_t)pos;
+            if (f >= nframes) {
+                if (state == 3) { pos -= nframes; f = (uint32_t)pos; if (f >= nframes) pos = 0, f = 0; }
+                else { MEM32(b + O_PLAY) = 0; pos = 0; break; }   /* a one-shot buffer played out */
+            }
+            const uint8_t* p = data + (size_t)f * align;
+            float l, r;
+            if (bits == 16) { l = (int16_t)(p[0] | p[1] << 8) / 32768.0f; r = ch > 1 ? (int16_t)(p[2] | p[3] << 8) / 32768.0f : l; }
+            else { l = (p[0] - 128) / 128.0f; r = ch > 1 ? (p[1] - 128) / 128.0f : l; }
+            out[2 * i] += l * gl, out[2 * i + 1] += r * gr;
+            pos += step;
+        }
+        g_voice[v].pos = pos * align;
+    }
+    pthread_mutex_unlock(&g_mix_lock);
+}
+
+static uint32_t mixer_position(uint32_t b, int* found)
+{
+    pthread_mutex_lock(&g_mix_lock);
+    int i = voice_of(b);
+    uint32_t p = i >= 0 ? (uint32_t)g_voice[i].pos : 0;
+    pthread_mutex_unlock(&g_mix_lock);
+    *found = i >= 0;
+    return p;
+}
+
 static uint32_t play_position(uint32_t b)
 {
+    if (g_mixing && !(MEM32(b + O_FLAGS) & 1u)) {   /* the mixer's position, aligned to a sample frame */
+        int found;
+        uint32_t p = mixer_position(b, &found), align = MEM16(b + O_FMT + 12) ? MEM16(b + O_FMT + 12) : 1;
+        if (found) return MEM32(b + O_SIZE) ? p % MEM32(b + O_SIZE) / align * align : 0;
+    }
     uint32_t size = MEM32(b + O_SIZE), state = MEM32(b + O_PLAY), rate = MEM32(b + O_RATE);
     if (!size) return 0;
     if (!state || !rate) return MEM32(b + O_START);
@@ -62,6 +150,7 @@ static void ds_CreateSoundBuffer(void)
          MEM16(b + O_FMT + 14) = 16;
     MEM32(b + O_RATE) = MEM32(b + O_FMT + 8);
     MEM32(b + O_FREQ) = MEM32(b + O_FMT + 4);
+    if (!(flags & 1u)) voice_add(b);   /* (the primary buffer is not mixed: it has no data) */
     MEM32(out) = b;
     RET(DS_OK, 4);
 }
@@ -74,6 +163,7 @@ static void ds_DuplicateSoundBuffer(void)
     uint32_t b = hle_com_new(g_vt_buf, O_END);
     memcpy(hle_ptr(b + 8), hle_ptr(src + 8), O_END - 8);   /* the same data, its own cursor and state */
     MEM32(b + O_REF) = 1, MEM32(b + O_PLAY) = 0, MEM32(b + O_START) = 0;
+    voice_add(b);
     MEM32(out) = b;
     RET(DS_OK, 3);
 }
@@ -146,6 +236,12 @@ static void buf_QueryInterface(void)
     if (out) MEM32(out) = 0;
     RET(E_NOINTERFACE, 3);
 }
+static void buf_Release(void)
+{
+    uint32_t o = A32(0), n = MEM32(o + O_REF) ? --MEM32(o + O_REF) : 0;
+    if (!n) { MEM32(o + O_PLAY) = 0; voice_remove(o); }
+    RET(n, 1);
+}
 static void buf_GetCaps(void)
 {
     uint32_t b = A32(0), c = A32(1);
@@ -206,7 +302,7 @@ static void buf_Play(void)
     MEM32(b + O_PLAY) = fl & 1u ? 3 : 1;   /* DSBPLAY_LOOPING */
     RET(DS_OK, 4);
 }
-static void buf_SetCurrentPosition(void) { uint32_t b = A32(0); MEM32(b + O_START) = MEM32(b + O_SIZE) ? A32(1) % MEM32(b + O_SIZE) : 0; set_t0(b, now_ms()); RET(DS_OK, 2); }
+static void buf_SetCurrentPosition(void) { uint32_t b = A32(0); MEM32(b + O_START) = MEM32(b + O_SIZE) ? A32(1) % MEM32(b + O_SIZE) : 0; set_t0(b, now_ms()); voice_seek(b, MEM32(b + O_START)); RET(DS_OK, 2); }
 static void buf_SetFormat(void) { uint32_t b = A32(0); if (A32(1)) memcpy(hle_ptr(b + O_FMT), hle_ptr(A32(1)), 16); RET(DS_OK, 2); }
 static void buf_SetVolume(void) { MEM32(A32(0) + O_VOL) = A32(1); RET(DS_OK, 2); }
 static void buf_SetPan(void) { MEM32(A32(0) + O_PAN) = A32(1); RET(DS_OK, 2); }
@@ -241,7 +337,7 @@ static void DirectSoundCreate8(void)
             {"IDirectSound8::Initialize", ds_Initialize}, {"IDirectSound8::VerifyCertification", ds_VerifyCertification}, {0, 0}};
         static const win32hle_shim bf[] = {
             {"IDirectSoundBuffer8::QueryInterface", buf_QueryInterface}, {"IDirectSoundBuffer8::AddRef", com_AddRef},
-            {"IDirectSoundBuffer8::Release", com_Release}, {"IDirectSoundBuffer8::GetCaps", buf_GetCaps},
+            {"IDirectSoundBuffer8::Release", buf_Release}, {"IDirectSoundBuffer8::GetCaps", buf_GetCaps},
             {"IDirectSoundBuffer8::GetCurrentPosition", buf_GetCurrentPosition}, {"IDirectSoundBuffer8::GetFormat", buf_GetFormat},
             {"IDirectSoundBuffer8::GetVolume", buf_GetVolume}, {"IDirectSoundBuffer8::GetPan", buf_GetPan},
             {"IDirectSoundBuffer8::GetFrequency", buf_GetFrequency}, {"IDirectSoundBuffer8::GetStatus", buf_GetStatus},

@@ -31,6 +31,8 @@ STATIC_SETJMPS = (0x00535018,)
 # sub_XXXXXXXX. _setjmp3 / longjmp: they must save and restore the guest's registers and resume the lifted body
 # after its setjmp call, which only the runtime can do (native/desktop/host_native32.c, runtime for Android).
 HOST_REPLACED = (0x00535018, 0x00534F9C)
+# A callback returned as a code address, called indirectly after the opening movie.
+REQUIRED_ENTRIES = {0x004A6D90}
 
 
 def rename_host_replaced(out: str) -> int:
@@ -61,8 +63,13 @@ def main() -> int:
     os.makedirs(out, exist_ok=True)
     start = time.time()
     seeds_file = os.path.join(ROOT, "analysis", "functions", "seeds.json")
-    seeds = json.load(open(seeds_file)) if os.path.exists(seeds_file) else []
+    seeds = set(json.load(open(seeds_file))) if os.path.exists(seeds_file) else set()
+    seeds.update(REQUIRED_ENTRIES)
     stats, entries = lift_image(exe, catalog, out, seeds=seeds, static_setjmps=STATIC_SETJMPS)
+    missing_entries = REQUIRED_ENTRIES.difference(entries)
+    if missing_entries:
+        print("generate: missing required entries " + ", ".join(f"0x{va:08X}" for va in sorted(missing_entries)))
+        return 4
     stats["host_replaced"] = rename_host_replaced(out)
     if stats["host_replaced"] != len(HOST_REPLACED):
         print(f"generate: expected {len(HOST_REPLACED)} host-replaced bodies, renamed {stats['host_replaced']}")

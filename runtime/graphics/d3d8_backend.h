@@ -23,6 +23,7 @@ extern d3d8_stats_t d3d8_stats;
 
 void d3d8_backend_init(uint32_t width, uint32_t height);
 uint32_t d3d8_backend_texture_new(uint32_t guest_texture, uint32_t w, uint32_t h, uint32_t levels, uint32_t format);
+void d3d8_backend_texture_free(uint32_t handle);   /* the game released it (its last reference) */
 void d3d8_backend_texture_upload(uint32_t handle, uint32_t guest_texture, uint32_t level, uint32_t w, uint32_t h,
                                  uint32_t format, const void* data, uint32_t pitch);
 void d3d8_backend_clear(uint32_t flags, uint32_t color, uint32_t z_bits, uint32_t stencil);

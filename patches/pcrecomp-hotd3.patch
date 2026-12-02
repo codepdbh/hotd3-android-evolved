@@ -1,3 +1,170 @@
+diff --git a/runtime/win32hle/guest_mem.c b/runtime/win32hle/guest_mem.c
+index fb5e250..6908fe4 100644
+--- a/runtime/win32hle/guest_mem.c
++++ b/runtime/win32hle/guest_mem.c
+@@ -15,6 +15,7 @@
+  */
+ #define _GNU_SOURCE   /* MAP_ANONYMOUS */
+ #include <stdint.h>
++#include <errno.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -233,7 +234,12 @@ static uint32_t vm_reserve_locked(uint32_t va, uint32_t size) {
+     } else if (lo < GRAN || hi > SPAN || overlaps(lo, hi)) {
+         return 0;                                         /* page zero stays unmapped */
+     }
+-    if (g_nrng >= MAX_RANGES || remap((uint32_t)lo, hi - lo, PROT_READ | PROT_WRITE)) return 0;
++    if (g_nrng >= MAX_RANGES || remap((uint32_t)lo, hi - lo, PROT_READ | PROT_WRITE)) {
++        /* why a reservation failed: the table full, or the host's mmap refusing (errno) */
++        fprintf(stderr, "[win32hle] reserve of %llu KB at 0x%08llX failed: %d ranges in use (max %d), errno %d\n",
++                (unsigned long long)((hi - lo) >> 10), (unsigned long long)lo, g_nrng, MAX_RANGES, errno);
++        return 0;
++    }
+     add_range(lo, hi);
+     return (uint32_t)lo;
+ }
+diff --git a/runtime/win32hle/host_lite.c b/runtime/win32hle/host_lite.c
+index 3a536fd..e6505cf 100644
+--- a/runtime/win32hle/host_lite.c
++++ b/runtime/win32hle/host_lite.c
+@@ -185,6 +185,19 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
+ typedef struct { regs_t r; int depth, inited; } mstate;
+ static __thread mstate g_ms;
+ 
++/* A thread's guest stack and TIB go back when its host thread ends. Every timeSetEvent event runs on a thread of
++ * its own (winmm.c), and one that fires each frame (The House of the Dead III's CRI timers) took a fresh 4 MB stack
++ * every time and never gave it back: ~900 timers filled the guest's address space in a minute. */
++static pthread_key_t g_stack_key;
++static pthread_once_t g_stack_once = PTHREAD_ONCE_INIT;
++static void stack_release(void *p) {
++    uint32_t *s = (uint32_t *)p;             /* { stack low, TIB } */
++    hle_vm_release(s[0], GUEST_STACK);
++    hle_free(hle_ptr(s[1]));
++    free(s);
++}
++static void stack_key_make(void) { pthread_key_create(&g_stack_key, stack_release); }
++
+ void mach_enter(void) {
+     if (g_ms.depth++ == 0) {
+         if (!g_ms.inited) {
+@@ -194,6 +207,9 @@ void mach_enter(void) {
+             g_ms.r.fs     = make_tib(lo, lo + GUEST_STACK);
+             g_ms.r.fpu_cw = 0x027F;
+             g_ms.inited   = 1;
++            pthread_once(&g_stack_once, stack_key_make);
++            uint32_t *s = (uint32_t *)malloc(2 * sizeof *s);
++            if (s) { s[0] = lo, s[1] = g_ms.r.fs; pthread_setspecific(g_stack_key, s); }
+         }
+         mach_take();
+         regs_load(&g_ms.r);
+diff --git a/runtime/win32hle/kernel32.c b/runtime/win32hle/kernel32.c
+index 6d59508..6b4eaa7 100644
+--- a/runtime/win32hle/kernel32.c
++++ b/runtime/win32hle/kernel32.c
+@@ -366,7 +366,8 @@ static void k_InterlockedExchangeAdd(void) { RET(__sync_fetch_and_add((volatile
+ static void k_InterlockedCompareExchange(void) { RET(__sync_val_compare_and_swap((volatile uint32_t *)APTR(0), A32(2), A32(1)), 3); }
+ 
+ /* --- events, mutexes, semaphores, waits --- */
+-typedef struct { int manual, signaled; } hevent;
++/* pulses / waiters: PulseEvent (below) releases the threads waiting at that moment, which see the count move */
++typedef struct { int manual, signaled; volatile unsigned pulses; volatile int waiters; } hevent;
+ typedef struct { uint32_t owner, count; } hmutex;
+ typedef struct { int32_t count, max; } hsem;
+ typedef struct { char name[128]; uint32_t h; } named_t;
+@@ -397,7 +398,14 @@ void hle_set_event(uint32_t h) { hevent *e = (hevent *)hle_handle_obj(h, HLE_H_E
+ static void k_OpenEventA(void) { uint32_t h = named_find(ASTR(2)); if (!h) g_last_error = 2; RET(h, 3); }
+ static void k_SetEvent(void)   { hevent *e = (hevent *)hle_handle_obj(A32(0), HLE_H_EVENT); if (e) e->signaled = 1; RET(e ? 1u : 0u, 1); }
+ static void k_ResetEvent(void) { hevent *e = (hevent *)hle_handle_obj(A32(0), HLE_H_EVENT); if (e) e->signaled = 0; RET(e ? 1u : 0u, 1); }
+-static void k_PulseEvent(void) { hevent *e = (hevent *)hle_handle_obj(A32(0), HLE_H_EVENT); if (e) e->signaled = 0; RET(e ? 1u : 0u, 1); }
++/* PulseEvent: the threads waiting on it now are released (each wait saw the pulse count change), then it is reset.
++ * With nobody waiting the pulse is lost, as on Windows. Resetting alone (before) released nobody: The House of the
++ * Dead III's frame timer pulses an event its main loop waits on, every frame, and the game never got past it. */
++static void k_PulseEvent(void) {
++    hevent *e = (hevent *)hle_handle_obj(A32(0), HLE_H_EVENT);
++    if (e) { e->signaled = 0; if (e->waiters > 0) e->pulses++; }
++    RET(e ? 1u : 0u, 1);
++}
+ 
+ static void k_CreateMutexA(void) {                       /* (sa, initialOwner, name) */
+     static int closer;
+@@ -472,7 +480,7 @@ static int try_take(uint32_t h) {
+  * on Windows the wait holds the object and wakes signalled; here the closed
+  * handle is seen on a later poll, so it counts as signalled then. Invalid on
+  * the first poll is invalid. */
+-uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
++static uint32_t wait_loop(int n, const uint32_t *h, int all, uint32_t timeout, hevent *const *ev, const unsigned *snap) {
+     uint32_t start = ticks_ms();
+     for (int first = 1;; first = 0) {
+         if (all) {
+@@ -481,6 +489,8 @@ uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
+             if (ready) return WAIT_OBJECT_0;           /* ponytail: takes as it checks; a partial take is not undone */
+         } else {
+             for (int i = 0; i < n; i++) {
++                if (ev[i] && hle_handle_obj(h[i], HLE_H_EVENT) == ev[i] && ev[i]->pulses != snap[i])
++                    return WAIT_OBJECT_0 + (uint32_t)i;          /* pulsed while this thread waited */
+                 int r = try_take(h[i]);
+                 if (r < 0 && first) { g_last_error = ERROR_INVALID_HANDLE; return WAIT_FAILED; }
+                 if (r) return WAIT_OBJECT_0 + (uint32_t)i;
+@@ -493,6 +503,19 @@ uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
+         if (timeout == 0) return WAIT_TIMEOUT;
+     }
+ }
++uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
++    hevent *ev[64];
++    unsigned snap[64];
++    if (n > 64) n = 64;
++    for (int i = 0; i < n; i++) {
++        ev[i] = hle_handle_type(h[i]) == HLE_H_EVENT ? (hevent *)hle_handle_obj(h[i], HLE_H_EVENT) : NULL;
++        if (ev[i]) ev[i]->waiters++, snap[i] = ev[i]->pulses;
++    }
++    uint32_t r = wait_loop(n, h, all, timeout, ev, snap);
++    for (int i = 0; i < n; i++)
++        if (ev[i] && hle_handle_obj(h[i], HLE_H_EVENT) == ev[i]) ev[i]->waiters--;
++    return r;
++}
+ static void k_WaitForSingleObject(void) { uint32_t h = A32(0); RET(hle_wait(1, &h, 0, A32(1)), 2); }
+ static void k_WaitForSingleObjectEx(void) { uint32_t h = A32(0); RET(hle_wait(1, &h, 0, A32(1)), 3); }
+ static void k_WaitForMultipleObjects(void) {             /* (n, handles, all, timeout) */
+diff --git a/runtime/win32hle/kernel32_crt.c b/runtime/win32hle/kernel32_crt.c
+index b4b150c..247c43d 100644
+--- a/runtime/win32hle/kernel32_crt.c
++++ b/runtime/win32hle/kernel32_crt.c
+@@ -62,6 +62,26 @@ static void k_ResumeThread(void) {
+     if (prev > 0) a->suspend = prev - 1;
+     RET((uint32_t)prev, 1);
+ }
++/* SuspendThread: the thread's suspend count goes up and the previous count comes back. A thread that suspends ITSELF
++ * (GetCurrentThread()'s pseudo handle, or its own handle) gives the machine up and waits there until another thread's
++ * ResumeThread brings the count back to 0 -- CRI's ADX / Sofdec server threads park themselves that way between
++ * jobs; answered as an error, they retried in a tight loop. Another thread that is already running is not stopped
++ * (only one guest thread runs at a time here); one not started yet waits in its trampoline. The main thread has no
++ * thread object: it is answered 0 and goes on. */
++static void k_SuspendThread(void) {
++    uint32_t h = A32(0);
++    struct thread_arg *a = h == 0xFFFFFFFEu ? t_self : (struct thread_arg *)hle_handle_obj(h, HLE_H_THREAD);
++    if (!a) RET(h == 0xFFFFFFFEu ? 0 : 0xFFFFFFFFu, 1);
++    int prev = a->suspend;
++    a->suspend = prev + 1;
++    if (a == t_self) {
++        hle_block_begin();
++        while (a->suspend > 0) usleep(500);
++        hle_block_end();
++    }
++    RET((uint32_t)prev, 1);
++}
++
+ /* ExitThread from lifted code: the machine is given up first (the thread
+  * will never hand it back), then the thread ends where it stands. */
+ static void k_ExitThread(void) {
+@@ -536,6 +556,7 @@ const win32hle_shim win32hle_kernel32_crt[] = {
+     { "LoadModule",                   k_LoadModule },
+     { "CreateThread",                 k_CreateThread },
+     { "ResumeThread",                 k_ResumeThread },
++    { "SuspendThread",                k_SuspendThread },
+     { "ExitThread",                   k_ExitThread },
+     { "GetExitCodeThread",            k_GetExitCodeThread },
+     { "SetThreadPriority",            k_SetThreadPriority },
 diff --git a/tools/lift/drive32.py b/tools/lift/drive32.py
 index 959dd16..3f46565 100644
 --- a/tools/lift/drive32.py

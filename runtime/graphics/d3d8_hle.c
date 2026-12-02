@@ -74,10 +74,28 @@ static void level_layout(uint32_t f, uint32_t w, uint32_t h, uint32_t* pitch, ui
 }
 
 static void com_AddRef(void) { uint32_t o = A32(0); RET(++MEM32(o + O_REF), 1); }
+/* The last Release frees a resource: its bytes, then the object. The game makes a texture per movie frame (hundreds
+ * a second during the intro on Windows), so keeping them filled the guest's 2 GB in seconds on the phone. A surface
+ * that points into a texture's level (GetSurfaceLevel) owns no bytes; the device's back buffer and depth stay. */
 static void com_Release(void)
 {
     uint32_t o = A32(0), n = MEM32(o + O_REF) ? --MEM32(o + O_REF) : 0;
-    /* (resources are kept: the game recreates few, and a freed buffer the backend still reads would be worse) */
+    if (!n && o != g_backbuffer && o != g_depth && o != g_device) {
+        uint32_t kind = MEM32(o + O_KIND);
+        if (kind == K_TEXTURE) {
+            d3d8_backend_texture_free(MEM32(o + O_BACKEND));
+            for (uint32_t l = 0; l < MEM32(o + O_LEVELS) && l < 16; l++)
+                if (MEM32(o + O_LEVELDATA + l * 16)) hle_free(hle_ptr(MEM32(o + O_LEVELDATA + l * 16)));
+            hle_com_free(o);
+        } else if (kind == K_VB || kind == K_IB) {
+            if (MEM32(o + O_DATA)) hle_free(hle_ptr(MEM32(o + O_DATA)));
+            hle_com_free(o);
+        } else if (kind == K_SURFACE) {
+            uint32_t parent = MEM32(o + O_PARENT);
+            if (!parent && MEM32(o + O_DATA)) hle_free(hle_ptr(MEM32(o + O_DATA)));
+            hle_com_free(o);
+        }
+    }
     RET(n, 1);
 }
 static void com_QueryInterface(void) { uint32_t o = A32(0), out = A32(2); if (out) MEM32(out) = o; MEM32(o + O_REF)++; RET(D3D_OK, 3); }
@@ -98,14 +116,17 @@ static void d3_GetAdapterIdentifier(void)
     }
     RET(D3D_OK, 4);
 }
+/* Each size in both formats a desktop driver lists, 16-bit R5G6B5 (23) and 32-bit X8R8G8B8 (22): the game picks
+ * its mode by size AND format (its settings' ColorMode), and finds no device without the one it wants. */
 static const uint32_t k_modes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 960}, {1920, 1080}};
-static void d3_GetAdapterModeCount(void) { FIRST("IDirect3D8::GetAdapterModeCount"); RET(sizeof k_modes / sizeof k_modes[0], 2); }
+#define N_SIZES (sizeof k_modes / sizeof k_modes[0])
+static void d3_GetAdapterModeCount(void) { FIRST("IDirect3D8::GetAdapterModeCount"); RET(N_SIZES * 2, 2); }
 static void d3_EnumAdapterModes(void)
 {
     FIRST("IDirect3D8::EnumAdapterModes");
     uint32_t i = A32(2), m = A32(3);
-    if (i >= sizeof k_modes / sizeof k_modes[0] || !m) RET(D3DERR_INVALIDCALL, 4);
-    MEM32(m) = k_modes[i][0], MEM32(m + 4) = k_modes[i][1], MEM32(m + 8) = 60, MEM32(m + 12) = 22;
+    if (i >= N_SIZES * 2 || !m) RET(D3DERR_INVALIDCALL, 4);
+    MEM32(m) = k_modes[i / 2][0], MEM32(m + 4) = k_modes[i / 2][1], MEM32(m + 8) = 60, MEM32(m + 12) = i & 1 ? 22 : 23;
     RET(D3D_OK, 4);
 }
 static void d3_GetAdapterDisplayMode(void)
@@ -129,7 +150,9 @@ static void fill_caps(uint32_t c, uint32_t type)
 {
     memset(hle_ptr(c), 0, 212);
     MEM32(c) = type;
-    MEM32(c + 2 * 4) = 0x00020000;                  /* Caps2: CANRENDERWINDOWED-ish bits the game does not test */
+    /* Caps (offset 8) and Caps2 (offset 0xC): CANRENDERWINDOWED (0x80000) is what the game's device selection needs in
+     * window mode (sub 0x4B3430 at 0x4B38EC; without it, 0x82000004 and WinMain returns 1), FULLSCREENGAMMA 0x20000 */
+    MEM32(c + 3 * 4) = 0x000A0000;
     MEM32(c + 5 * 4) = 0x8000000F;                  /* PresentationIntervals: immediate + 1..4 */
     MEM32(c + 7 * 4) = 0x001BFEF0;                  /* DevCaps: HW T&L, draw primitives 2, tl vertex in vid mem ... */
     MEM32(c + 8 * 4) = 0x000FFFFE;                  /* PrimitiveMiscCaps */

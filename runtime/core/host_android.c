@@ -21,6 +21,8 @@ void hotd3_d3d8_register(void);
 void hotd3_dinput8_register(void);
 void hotd3_dsound8_register(void);
 void hotd3_diag_register(void);
+void hotd3_gdi_register(void);
+void hotd3_kernel_extra_register(void);
 
 #define HKLM 0x80000002u
 static const char* const SETTINGS = "Software\\SEGA\\hod3\\Settings";
@@ -58,6 +60,8 @@ static void seed_registry(void)
 static void register_modules(void)
 {
     hotd3_diag_register();   /* first: its names win over win32hle's */
+    hotd3_gdi_register();
+    hotd3_kernel_extra_register();
     /* win32hle's own (recomp_host_init's list without the SDL2-based gdidc, dsound, bink and mss) */
     win32hle_register(win32hle_kernel32);
     win32hle_register(win32hle_kernel32_ext);
@@ -84,6 +88,11 @@ int hotd3_main(const char* game, const char* writable)
     mkdir(cdrive, 0700);
     hle_set_drive('D', game);
     hle_set_drive('C', cdrive);
+    /* the guest's "anywhere" memory up to 0xF0000000, as a 32-bit program gets on a 64-bit Windows: its textures,
+     * vertex and sound buffers live here too (in Windows they are the driver's, outside the process) */
+    extern uint32_t hle_vm_any_hi;
+    hle_vm_any_hi = 0xF0000000u;
+    if (getenv("HOTD3_TRACE_IMPORTS")) win32hle_trace = 1;   /* every Windows call the game makes, by name */
     register_modules();
     seed_registry();
     snprintf(path, sizeof path, "%s/exe/hod3pc.exe", game);

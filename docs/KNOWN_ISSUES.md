@@ -13,3 +13,5 @@
    - Los 7/40 fallos de `5259E0` / `525ED0` (una IDCT MMX) son con un número de bloques negativo; el cálculo levantado (`cdq`, `and`, `add`, `sar`) y el bucle (`dec` + `jle`) son correctos: probablemente memoria que el arnés no mapea, no el fallo del vídeo.
    - Registros MMX entre hilos: native32 guarda y repone `g_mm` al cambiar de hilo.
    Siguiente: comparar con el ejecutable original (mismo vídeo, mismo frame) y medir si las manchas son de macrobloques predichos (P/B) o de la conversión YUV → RGB.
+7. **SuspendThread sobre otro hilo en marcha** no lo detiene (win32hle ejecuta un hilo del invitado a la vez); solo el que se suspende a sí mismo espera de verdad.
+8. **KeyMask.dll** se carga pero su código no se ejecuta (`StartKeyMask` / `StopKeyMask` sin respuesta): solo bloquea teclas de Windows, sin efecto en Android.

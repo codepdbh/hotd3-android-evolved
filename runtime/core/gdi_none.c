@@ -4,6 +4,17 @@
  * those functions already have). hod3pc.exe's GDI is GetStockObject and GetDeviceCaps (gdi32.c).
  */
 #include <stdint.h>
+#include "win32hle.h"
+
+/* GetStockObject(index): a stable handle per stock object (the window class's background brush); nothing draws with
+ * it, the game paints through Direct3D */
+static void GetStockObject(void) { RET(0x00F10000u | (A32(0) & 0xFFu), 1); }
+
+void hotd3_gdi_register(void)
+{
+    static const win32hle_shim mod[] = {{"GetStockObject", GetStockObject}, {0, 0}};
+    win32hle_register(mod);
+}
 
 uint32_t hle_gdi_surface_dc(uint8_t* px, int w, int h, int pitch, int bpp) { (void)px, (void)w, (void)h, (void)pitch, (void)bpp; return 0; }
 uint32_t hle_gdi_window_dc(void) { return 0; }

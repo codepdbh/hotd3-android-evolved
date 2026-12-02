@@ -84,13 +84,64 @@ static void ds_SetSpeakerConfig(void) { RET(DS_OK, 2); }
 static void ds_Initialize(void) { RET(DS_OK, 2); }
 static void ds_VerifyCertification(void) { if (A32(1)) MEM32(A32(1)) = 0; RET(DS_OK, 2); }
 
+/* The 3D interfaces and notifications: accepted and kept for later (positional audio is not mixed yet). Objects of
+ * their own, with each method's stdcall argument count right. */
+static uint32_t g_vt_listener, g_vt_3dbuf, g_vt_notify;
+static void ok1(void) { RET(DS_OK, 1); }
+static void ok2(void) { RET(DS_OK, 2); }
+static void ok3(void) { RET(DS_OK, 3); }
+static void ok4(void) { RET(DS_OK, 4); }
+static void ok5(void) { RET(DS_OK, 5); }
+static void ok8(void) { RET(DS_OK, 8); }
+static void sub_QueryInterface(void) { uint32_t o = A32(0); if (A32(2)) MEM32(A32(2)) = o; MEM32(o + O_REF)++; RET(DS_OK, 3); }
+static void get_float_zero(void) { if (A32(1)) MEM32(A32(1)) = 0; RET(DS_OK, 2); }
+static void make_sub_vtables(void)
+{
+    static const win32hle_shim li[] = {
+        {"IDirectSound3DListener::QueryInterface", sub_QueryInterface}, {"IDirectSound3DListener::AddRef", com_AddRef},
+        {"IDirectSound3DListener::Release", com_Release}, {"IDirectSound3DListener::GetAllParameters", ok2},
+        {"IDirectSound3DListener::GetDistanceFactor", get_float_zero}, {"IDirectSound3DListener::GetDopplerFactor", get_float_zero},
+        {"IDirectSound3DListener::GetOrientation", ok3}, {"IDirectSound3DListener::GetPosition", ok2},
+        {"IDirectSound3DListener::GetRolloffFactor", get_float_zero}, {"IDirectSound3DListener::GetVelocity", ok2},
+        {"IDirectSound3DListener::SetAllParameters", ok3}, {"IDirectSound3DListener::SetDistanceFactor", ok3},
+        {"IDirectSound3DListener::SetDopplerFactor", ok3}, {"IDirectSound3DListener::SetOrientation", ok8},
+        {"IDirectSound3DListener::SetPosition", ok5}, {"IDirectSound3DListener::SetRolloffFactor", ok3},
+        {"IDirectSound3DListener::SetVelocity", ok5}, {"IDirectSound3DListener::CommitDeferredSettings", ok1}, {0, 0}};
+    static const win32hle_shim b3[] = {
+        {"IDirectSound3DBuffer::QueryInterface", sub_QueryInterface}, {"IDirectSound3DBuffer::AddRef", com_AddRef},
+        {"IDirectSound3DBuffer::Release", com_Release}, {"IDirectSound3DBuffer::GetAllParameters", ok2},
+        {"IDirectSound3DBuffer::GetConeAngles", ok3}, {"IDirectSound3DBuffer::GetConeOrientation", ok2},
+        {"IDirectSound3DBuffer::GetConeOutsideVolume", get_float_zero}, {"IDirectSound3DBuffer::GetMaxDistance", get_float_zero},
+        {"IDirectSound3DBuffer::GetMinDistance", get_float_zero}, {"IDirectSound3DBuffer::GetMode", get_float_zero},
+        {"IDirectSound3DBuffer::GetPosition", ok2}, {"IDirectSound3DBuffer::GetVelocity", ok2},
+        {"IDirectSound3DBuffer::SetAllParameters", ok3}, {"IDirectSound3DBuffer::SetConeAngles", ok4},
+        {"IDirectSound3DBuffer::SetConeOrientation", ok5}, {"IDirectSound3DBuffer::SetConeOutsideVolume", ok3},
+        {"IDirectSound3DBuffer::SetMaxDistance", ok3}, {"IDirectSound3DBuffer::SetMinDistance", ok3},
+        {"IDirectSound3DBuffer::SetMode", ok3}, {"IDirectSound3DBuffer::SetPosition", ok5},
+        {"IDirectSound3DBuffer::SetVelocity", ok5}, {0, 0}};
+    static const win32hle_shim nt[] = {
+        {"IDirectSoundNotify::QueryInterface", sub_QueryInterface}, {"IDirectSoundNotify::AddRef", com_AddRef},
+        {"IDirectSoundNotify::Release", com_Release}, {"IDirectSoundNotify::SetNotificationPositions", ok3}, {0, 0}};
+    g_vt_listener = hle_com_vtable(li);
+    g_vt_3dbuf = hle_com_vtable(b3);
+    g_vt_notify = hle_com_vtable(nt);
+}
+
 /* IDirectSoundBuffer8 */
 static void buf_QueryInterface(void)
 {
     uint32_t o = A32(0), iid = A32(1), out = A32(2), d1 = iid ? MEM32(iid) : 0;
-    /* IDirectSoundBuffer {279AFA85-...}, IDirectSoundBuffer8 {6825A449-...}: this object; anything else (3D, notify,
-     * FX) is not there */
+    /* IDirectSoundBuffer {279AFA85-...}, IDirectSoundBuffer8 {6825A449-...}: this object */
     if (d1 == 0x279AFA85u || d1 == 0x6825A449u) { if (out) MEM32(out) = o; MEM32(o + O_REF)++; RET(DS_OK, 3); }
+    /* IDirectSound3DListener {279AFA84}, IDirectSound3DBuffer {279AFA86}, IDirectSoundNotify {B0210783}: their own
+     * objects */
+    uint32_t vt = d1 == 0x279AFA84u ? g_vt_listener : d1 == 0x279AFA86u ? g_vt_3dbuf : d1 == 0xB0210783u ? g_vt_notify : 0;
+    if (vt) {
+        uint32_t s = hle_com_new(vt, 16);
+        MEM32(s + O_REF) = 1;
+        if (out) MEM32(out) = s;
+        RET(DS_OK, 3);
+    }
     fprintf(stderr, "[dsound8] IDirectSoundBuffer::QueryInterface {%08X-...}: not supported\n", d1);
     if (out) MEM32(out) = 0;
     RET(E_NOINTERFACE, 3);
@@ -202,6 +253,7 @@ static void DirectSoundCreate8(void)
             {"IDirectSoundBuffer8::Restore", buf_Restore}, {"IDirectSoundBuffer8::SetFX", buf_SetFX},
             {"IDirectSoundBuffer8::AcquireResources", buf_AcquireResources},
             {"IDirectSoundBuffer8::GetObjectInPath", buf_GetObjectInPath}, {0, 0}};
+        make_sub_vtables();
         g_vt_ds = hle_com_vtable(ds);
         g_vt_buf = hle_com_vtable(bf);
         g_ds = hle_com_new(g_vt_ds, 16);
@@ -214,7 +266,7 @@ static void DirectSoundCreate8(void)
 
 void hotd3_dsound8_register(void)
 {
-    /* by ordinal, as hod3pc.exe imports it: DSOUND.dll#11 */
-    static const win32hle_shim mod[] = {{"DSOUND.dll#11", DirectSoundCreate8}, {"DirectSoundCreate8", DirectSoundCreate8}, {0, 0}};
+    /* by ordinal, as hod3pc.exe imports it (win32hle names it "dsound.dll#11") */
+    static const win32hle_shim mod[] = {{"dsound.dll#11", DirectSoundCreate8}, {"DSOUND.dll#11", DirectSoundCreate8}, {"DirectSoundCreate8", DirectSoundCreate8}, {0, 0}};
     win32hle_register(mod);
 }

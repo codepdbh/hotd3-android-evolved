@@ -28,4 +28,20 @@ python scripts/generate_recomp.py <juego>/hod3pc.exe
 .\scripts\build_desktop.ps1
 ```
 
+## APK para Android (ARM64, Android 10 o superior)
+
+Las versiones publicadas no incluyen APK: la APK lleva dentro el código generado desde `hod3pc.exe`, así que cada usuario la compila desde su copia.
+
+```powershell
+# 1. PCRecomp en el commit c15bbe6 con el parche de este port
+git -C upstream/pcrecomp checkout c15bbe6
+git -C upstream/pcrecomp apply ../../patches/pcrecomp-hotd3.patch
+# 2. Código generado (recomp/generated) desde tu hod3pc.exe EU
+python -I scripts/generate_recomp.py <juego>/hod3pc.exe
+# 3. Código fuente de SDL3 3.4.18 en .work/deps/SDL3-3.4.18; Android SDK 35 y NDK 28.2.13676358
+cd android; .\gradlew.bat assembleDebug   # game/build/outputs/apk/debug/game-debug.apk
+```
+
+En la app, «Importar carpeta del juego» copia la carpeta elegida a la memoria privada y comprueba el SHA-256 de `hod3pc.exe`). Mantener pulsado II durante la partida pregunta si volver al lanzador.
+
 Proyecto no oficial, sin relación con SEGA.

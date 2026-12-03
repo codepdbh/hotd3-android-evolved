@@ -10,9 +10,9 @@ Port en desarrollo de **The House of the Dead III (PC, 2005)** a Android ARM64 p
 - `scripts/find_seeds.py`, `scripts/generate_recomp.py`: catálogo de funciones y lift a C con PCRecomp.
 - `scripts/build_desktop.ps1`, `native/desktop/host_native32.c`: build de referencia en Windows (MSVC x86) para comparar con el original.
 
-## Qué no hay, ni habrá
+## Archivos excluidos de Git
 
-Ningún archivo del juego ni el código C generado a partir de él: cada usuario los genera desde **su propia copia** (`hod3pc.exe` EU, SHA-256 `31d11e6e…314b869b`). `upstream/` y `recomp/generated/` están fuera de Git.
+Los archivos originales del juego y el código C generado a partir de ellos quedan fuera de Git. Para compilar el port se usa **tu propia copia** (`hod3pc.exe` EU, SHA-256 `31d11e6e…314b869b`).
 
 ## Pasos (Windows)
 
@@ -30,7 +30,13 @@ python scripts/generate_recomp.py <juego>/hod3pc.exe
 
 ## APK para Android (ARM64, Android 10 o superior)
 
-Las versiones publicadas no incluyen APK: la APK lleva dentro el código generado desde `hod3pc.exe`, así que cada usuario la compila desde su copia.
+1. Descarga e instala la APK ARM64 de [GitHub Releases](https://github.com/codepdbh/hotd3-android-evolved/releases). El teléfono necesita OpenGL ES 3.0.
+2. Copia al teléfono la carpeta de tu juego de PC, con las carpetas `fs` y `mvi` y el ejecutable europeo `hod3pc.exe` en `exe` o en la raíz.
+3. Abre el lanzador y pulsa **Importar carpeta del juego**. Selecciona la carpeta que copiaste. El lanzador verifica el SHA-256 del ejecutable y copia los datos a la memoria privada de la app.
+
+La APK incluye el port recompilado. Los datos de juego se importan desde tu copia. Si tenías instalada una APK de depuración con otra firma, Android requiere desinstalarla antes de instalar la APK release. Al desinstalar se borran los archivos importados y los ajustes de esa instalación.
+
+## Compilar la APK en Windows
 
 ```powershell
 # 1. PCRecomp en el commit c15bbe6 con el parche de este port
@@ -42,6 +48,6 @@ python -I scripts/generate_recomp.py <juego>/hod3pc.exe
 cd android; .\gradlew.bat assembleDebug   # game/build/outputs/apk/debug/game-debug.apk
 ```
 
-En la app, «Importar carpeta del juego» copia la carpeta elegida a la memoria privada y comprueba el SHA-256 de `hod3pc.exe`. Mantener pulsado II durante la partida pregunta si volver al lanzador.
+Mantener pulsado II durante la partida pregunta si volver al lanzador.
 
 Proyecto no oficial, sin relación con SEGA.

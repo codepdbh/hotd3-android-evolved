@@ -53,9 +53,27 @@ Hecho:
 - `Clear` respeta el viewport y sus rectángulos (antes borraba siempre toda la pantalla).
 - Volcado de un frame bajo demanda: `adb shell touch /sdcard/Android/data/com.codepdbh.hotd3evolved/files/dump` escribe en `hotd3.log` cada dibujo del frame siguiente (estado, textura, primeros vértices).
 
+## 2026-12-03 (2): rendimiento y calidad, en la GPU
+
+Medido en un Redmi Note 8 (Adreno 610) en partida; todo el dibujo va por OpenGL ES 3 en la GPU, la CPU solo ejecuta el juego.
+
+- **De 7 a 25–33 fps en partida** (55 fps en menús):
+  - Vértices e índices por un anillo de 3 buffers con mapeo persistente (`GL_EXT_buffer_storage`) y fences: el `glBufferSubData` sobre un buffer en uso hacía que el driver de Adreno reservara memoria nueva en cada dibujo (mmap/munmap).
+  - El código levantado compila con `-O2`.
+  - `recomp_lookup` (los saltos indirectos) tiene una caché de 16 K entradas delante de la búsqueda binaria.
+  - Los temporizadores de `timeSetEvent` van en un grupo de hilos en vez de un hilo por evento.
+  - Lo que queda es CPU: ~15 % en los traspasos del cerrojo de la máquina (un hilo del invitado a la vez), ~3 % en x87, y el resto repartido en el código del juego.
+- **Calidad**:
+  - Se dibuja a la resolución de pantalla (múltiplos de 640×480: ×2 en 1080p) con MSAA 4× y filtrado anisótropo 16×, y se escala a la ventana en la GPU.
+  - **Calidad automática adaptativa**: empieza en la máxima; si durante la partida la espera de la GPU es una parte real del frame (>18 %, dos ventanas de 3 s seguidas), baja un nivel: ×N + MSAA → ×N → ×1 + MSAA → ×1. No vuelve a subir.
+  - En el Redmi Note 8 se queda en ×2 sin MSAA (1280×960), que va igual de rápido que ×1 porque ahí ya manda la CPU.
+  - Selector en el lanzador: Automática / Máxima / Equilibrada (640×480 + MSAA) / Rendimiento (640×480).
+- Adreno 610 sin S3TC: las texturas DXT se descomprimen en la CPU, solo al cargarlas.
+- Perfilador por muestreo dentro de la app (`--profile 1` en `extra_args`, sin root): `[prof]` en `hotd3.log`.
+
 ## Próximos pasos
 
 1. Manchas verdes del vídeo: otra instrucción MMX mal levantada en la compensación de movimiento (`KNOWN_ISSUES.md` 4); probar las funciones de Sofdec con `difftest` de PCRecomp.
-2. Backend gráfico real (OpenGL ES 3 / Vulkan) y la APK con SDL3: ver el juego en el teléfono.
-3. Direct3D 8 → Vulkan para Android, partiendo de `xbox-recomp-suite/sdk/runtime/gpu` (MIT) y de la lista de llamadas trazadas.
+2. Rendimiento en teléfonos modestos: menos traspasos del cerrojo de la máquina entre hilos del invitado.
+3. Descompresión DXT en la GPU donde no hay S3TC.
 5. DirectInput 8 y DirectSound 8 sobre SDL3; memoria de invitado en un host de 64 bits (`RECOMP_MEM_BASE`).

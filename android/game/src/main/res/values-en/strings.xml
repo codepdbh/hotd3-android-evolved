@@ -15,6 +15,13 @@
         <item>Full screen (stretched)</item>
         <item>Original 4:3 (with bars)</item>
     </string-array>
+    <string name="quality">Graphics quality</string>
+    <string-array name="qualities">
+        <item>Automatic (recommended)</item>
+        <item>Maximum</item>
+        <item>Balanced</item>
+        <item>Performance</item>
+    </string-array>
     <string name="show_buttons">On-screen touch buttons</string>
     <string name="button_size">Button size: %1$d dp</string>
     <string name="button_alpha">Button opacity: %1$d %%</string>

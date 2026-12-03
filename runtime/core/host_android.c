@@ -29,6 +29,8 @@ void hotd3_cursor_register(void);
 /* the game's text language (the original launcher's order: 0 English, 1 French, 2 Italian, 3 Spanish); the APK's
  * launcher sets it before hotd3_main */
 int hotd3_language = 0;
+/* the original launcher's FrameRate (its list: 10, 15, 20, 30, 60 fps); -1 keeps the default (0) */
+int hotd3_framerate = -1;
 static const char* const SETTINGS = "Software\\SEGA\\hod3\\Settings";
 
 static void seed_registry(void)
@@ -55,7 +57,7 @@ static void seed_registry(void)
     }
     hle_reg_set_dword(HKLM, SETTINGS, "GraphicResolution", 0);
     hle_reg_set_dword(HKLM, SETTINGS, "ScreenMode", 1);
-    hle_reg_set_dword(HKLM, SETTINGS, "FrameRate", 0);
+    hle_reg_set_dword(HKLM, SETTINGS, "FrameRate", hotd3_framerate >= 0 ? (uint32_t)hotd3_framerate : 0);
     hle_reg_set_dword(HKLM, SETTINGS, "Anti", 0);
     hle_reg_set_dword(HKLM, SETTINGS, "Texture", 0);
     hle_reg_set_dword(HKLM, SETTINGS, "ColorMode", 1);

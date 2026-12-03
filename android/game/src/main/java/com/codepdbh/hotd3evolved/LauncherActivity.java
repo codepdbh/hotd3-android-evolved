@@ -52,6 +52,11 @@ public final class LauncherActivity extends Activity {
     private static final String UI_LANGUAGE = "ui_language";
     private static final String GAME_LANGUAGE = "game_language";
     private static final String ASPECT = "aspect";
+    private static final String QUALITY = "quality";
+    /* automatic (best the GPU holds, steps down by itself), maximum (screen resolution + MSAA 4x, fixed),
+     * balanced (640x480 + MSAA 4x), performance (640x480, no MSAA) */
+    private static final String[][] QUALITIES = {{}, {"--adaptive", "0"}, {"--scale", "1", "--msaa", "4"},
+            {"--scale", "1", "--msaa", "-1"}};
     private static final String BUTTONS = "show_buttons";
     private static final String BUTTON_SIZE = "button_size";
     private static final String BUTTON_ALPHA = "button_alpha";
@@ -158,6 +163,9 @@ public final class LauncherActivity extends Activity {
         Spinner aspect = selector(options, R.string.aspect, getResources().getStringArray(R.array.aspects));
         aspect.setSelection(Math.min(prefs.getInt(ASPECT, 0), ASPECTS.length - 1));
         aspect.setOnItemSelectedListener(new Selected(position -> prefs.edit().putInt(ASPECT, position).apply()));
+        Spinner quality = selector(options, R.string.quality, getResources().getStringArray(R.array.qualities));
+        quality.setSelection(Math.min(prefs.getInt(QUALITY, 0), QUALITIES.length - 1));
+        quality.setOnItemSelectedListener(new Selected(position -> prefs.edit().putInt(QUALITY, position).apply()));
 
         Switch buttons = new Switch(this);
         buttons.setText(R.string.show_buttons);
@@ -227,8 +235,11 @@ public final class LauncherActivity extends Activity {
     private void launch() {
         String aspect = ASPECTS[Math.min(prefs.getInt(ASPECT, 0), ASPECTS.length - 1)];
         int language = Math.min(prefs.getInt(GAME_LANGUAGE, 0), 3);
-        String[] args = {"--aspect", aspect, "--language", Integer.toString(language)};
-        GameDiagnostics.record(this, "Launch: aspect " + aspect + ", language " + language
+        int quality = Math.min(prefs.getInt(QUALITY, 0), QUALITIES.length - 1);
+        String[] base = {"--aspect", aspect, "--language", Integer.toString(language)};
+        String[] args = java.util.Arrays.copyOf(base, base.length + QUALITIES[quality].length);
+        System.arraycopy(QUALITIES[quality], 0, args, base.length, QUALITIES[quality].length);
+        GameDiagnostics.record(this, "Launch: aspect " + aspect + ", language " + language + ", quality " + quality
                 + ", buttons " + (prefs.getBoolean(BUTTONS, true) ? "on" : "off"));
         startActivity(new Intent(this, GameActivity.class)
                 .putExtra(GameActivity.EXTRA_ARGS, args)

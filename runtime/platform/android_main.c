@@ -12,6 +12,10 @@
 #include <string.h>
 #include "hotd3_input.h"
 
+static int g_profile;   /* --profile 1: sample_profiler.c */
+void hotd3_profile_start(void);
+void hotd3_profile_report(void);
+
 int hotd3_main(const char* game, const char* writable);
 
 static SDL_Window* g_win;
@@ -264,6 +268,7 @@ static void pump(void)
 void hotd3_platform_swap(void)
 {
     SDL_GL_SwapWindow(g_win);
+    if (g_profile) hotd3_profile_report();
     pump();
 }
 
@@ -296,15 +301,36 @@ static void start_audio(void)
     fprintf(stderr, "[hotd3] audio: %d Hz stereo\n", AUDIO_RATE);
 }
 
-extern int hotd3_language;
+extern int hotd3_language, hotd3_framerate;
+int hotd3_render_scale = 0;   /* d3d8_backend_gles.c: 0 = automatic */
+int hotd3_msaa = 0;          /* samples: 0 = automatic (4), -1 = off */
+int hotd3_adaptive = 1;      /* quality steps down by itself unless --scale or --msaa fix it */
+
+static void option(const char* name, const char* value, const char** aspect)
+{
+    if (!strcmp(name, "--aspect")) *aspect = value;
+    else if (!strcmp(name, "--language")) hotd3_language = atoi(value);
+    else if (!strcmp(name, "--framerate")) hotd3_framerate = atoi(value);
+    else if (!strcmp(name, "--scale")) hotd3_render_scale = atoi(value), hotd3_adaptive = 0;
+    else if (!strcmp(name, "--msaa")) hotd3_msaa = atoi(value), hotd3_adaptive = 0;
+    else if (!strcmp(name, "--adaptive")) hotd3_adaptive = atoi(value);
+    else if (!strcmp(name, "--profile")) g_profile = atoi(value);
+}
 
 int main(int argc, char** argv)
 {
     /* the launcher's choices (LauncherActivity -> GameActivity.getArguments): --aspect 4:3|stretch, --language 0-3 */
     const char* aspect = getenv("HOTD3_ASPECT");
-    for (int i = 1; i + 1 < argc; i += 2) {
-        if (!strcmp(argv[i], "--aspect")) aspect = argv[i + 1];
-        else if (!strcmp(argv[i], "--language")) hotd3_language = atoi(argv[i + 1]);
+    for (int i = 1; i + 1 < argc; i += 2) option(argv[i], argv[i + 1], &aspect);
+    {   /* for testing over adb: more "--name value" pairs in <external files>/extra_args */
+        const char* ext = SDL_GetAndroidExternalStoragePath();
+        char path[1024], name[64];
+        static char values[8][64];   /* kept: --aspect's value is used later */
+        int n = 0;
+        snprintf(path, sizeof path, "%s/extra_args", ext ? ext : ".");
+        FILE* f = fopen(path, "r");
+        while (f && n < 8 && fscanf(f, "%63s %63s", name, values[n]) == 2) option(name, values[n], &aspect), n++;
+        if (f) fclose(f);
     }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "[hotd3] SDL_Init: %s\n", SDL_GetError());
@@ -342,6 +368,7 @@ int main(int argc, char** argv)
     fprintf(stderr, "[hotd3] game files %s, writable %s, aspect %s, language %d\n", game, writable,
             g_keep_aspect ? "4:3" : "stretch", hotd3_language);
     start_audio();
+    if (g_profile) hotd3_profile_start();
     hle_set_pump_hook(pump);
     return hotd3_main(game, writable);
 }

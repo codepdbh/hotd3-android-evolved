@@ -26,9 +26,9 @@ list(FILTER RT_SOURCES EXCLUDE REGEX "d3d8_backend_null\\.c$")
 add_library(main SHARED ${GEN_SOURCES} ${HLE_SOURCES} ${RT_SOURCES})
 target_include_directories(main PRIVATE ${RT32} ${HLE} ${GEN} ${ROOT}/runtime/graphics ${ROOT}/runtime/input)
 target_compile_definitions(main PRIVATE HOTD3_NO_MAIN)
-# the lifted C: -O1 (PCRecomp's advice is low optimisation for it: -O2 buys little on register-global code and costs
-# minutes); everything is built without warnings, the generated code's are expected
-set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1")
+# the lifted C: -O2 (measured on a Redmi Note 8 in play, where one core runs the game: see DEVELOPMENT_STATUS);
+# everything is built without warnings, the generated code's are expected
+set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
 target_compile_options(main PRIVATE -w -fno-strict-aliasing)
 target_link_libraries(main PRIVATE SDL3::SDL3-shared GLESv3 EGL android log m)
 target_link_options(main PRIVATE -Wl,-z,max-page-size=16384)

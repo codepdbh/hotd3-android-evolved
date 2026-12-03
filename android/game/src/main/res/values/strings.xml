@@ -17,6 +17,13 @@
         <item>Pantalla completa (estirada)</item>
         <item>4:3 original (con bandas)</item>
     </string-array>
+    <string name="quality">Calidad gráfica</string>
+    <string-array name="qualities">
+        <item>Automática (recomendada)</item>
+        <item>Máxima</item>
+        <item>Equilibrada</item>
+        <item>Rendimiento</item>
+    </string-array>
     <string name="show_buttons">Botones táctiles en pantalla</string>
     <string name="button_size">Tamaño de los botones: %1$d dp</string>
     <string name="button_alpha">Opacidad de los botones: %1$d %%</string>

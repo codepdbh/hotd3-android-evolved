@@ -1,5 +1,5 @@
 diff --git a/runtime/win32hle/guest_mem.c b/runtime/win32hle/guest_mem.c
-index fb5e250..6908fe4 100644
+index fb5e250..26cc2f9 100644
 --- a/runtime/win32hle/guest_mem.c
 +++ b/runtime/win32hle/guest_mem.c
 @@ -15,6 +15,7 @@
@@ -25,7 +25,7 @@ index fb5e250..6908fe4 100644
      return (uint32_t)lo;
  }
 diff --git a/runtime/win32hle/host_lite.c b/runtime/win32hle/host_lite.c
-index 3a536fd..e6505cf 100644
+index 3a536fd..35f11bd 100644
 --- a/runtime/win32hle/host_lite.c
 +++ b/runtime/win32hle/host_lite.c
 @@ -185,6 +185,19 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
@@ -58,8 +58,29 @@ index 3a536fd..e6505cf 100644
          }
          mach_take();
          regs_load(&g_ms.r);
+@@ -244,7 +260,20 @@ void hle_yield(void) {
+ /* ------------------------------------------------------------- dispatch
+  * recomp_lookup searches the generated dispatch table (declared extern in
+  * recomp_types.h; defined by the lifted program, or the selftest). */
++/* Every indirect call and virtual method comes here: a direct-mapped cache in front of the binary search over
++ * the dispatch table (12 000 entries, 14 steps). Only lifted code calls it, and lifted code runs only on the thread
++ * holding the machine (g_mach), so the cache needs no further locking. */
++#define LOOKUP_CACHE (1u << 14)
++static struct { uint32_t va; recomp_func_t func; } g_lookup_cache[LOOKUP_CACHE];
++static recomp_func_t recomp_lookup_search(uint32_t va);
+ recomp_func_t recomp_lookup(uint32_t va) {
++    uint32_t h = (va * 2654435761u) >> 18;
++    if (g_lookup_cache[h].va == va && g_lookup_cache[h].func) return g_lookup_cache[h].func;
++    recomp_func_t f = recomp_lookup_search(va);
++    if (f) g_lookup_cache[h].va = va, g_lookup_cache[h].func = f;
++    return f;
++}
++static recomp_func_t recomp_lookup_search(uint32_t va) {
+     uint32_t lo = 0, hi = recomp_dispatch_count;
+     while (lo < hi) {
+         uint32_t mid = lo + (hi - lo) / 2, m = recomp_dispatch_table[mid].address;
 diff --git a/runtime/win32hle/kernel32.c b/runtime/win32hle/kernel32.c
-index 6d59508..6b4eaa7 100644
+index 6d59508..0a506be 100644
 --- a/runtime/win32hle/kernel32.c
 +++ b/runtime/win32hle/kernel32.c
 @@ -366,7 +366,8 @@ static void k_InterlockedExchangeAdd(void) { RET(__sync_fetch_and_add((volatile
@@ -127,7 +148,7 @@ index 6d59508..6b4eaa7 100644
  static void k_WaitForSingleObjectEx(void) { uint32_t h = A32(0); RET(hle_wait(1, &h, 0, A32(1)), 3); }
  static void k_WaitForMultipleObjects(void) {             /* (n, handles, all, timeout) */
 diff --git a/runtime/win32hle/kernel32_crt.c b/runtime/win32hle/kernel32_crt.c
-index b4b150c..247c43d 100644
+index b4b150c..b1b3f54 100644
 --- a/runtime/win32hle/kernel32_crt.c
 +++ b/runtime/win32hle/kernel32_crt.c
 @@ -62,6 +62,26 @@ static void k_ResumeThread(void) {
@@ -165,8 +186,79 @@ index b4b150c..247c43d 100644
      { "ExitThread",                   k_ExitThread },
      { "GetExitCodeThread",            k_GetExitCodeThread },
      { "SetThreadPriority",            k_SetThreadPriority },
+diff --git a/runtime/win32hle/winmm.c b/runtime/win32hle/winmm.c
+index 817c448..d134a7a 100644
+--- a/runtime/win32hle/winmm.c
++++ b/runtime/win32hle/winmm.c
+@@ -44,9 +44,10 @@ static void m_timeGetDevCaps(void) {           /* (&TIMECAPS, size) */
+ static struct { volatile int used, killed, inflight; uint32_t id, delay, proc, user, flags; pthread_t thread; } g_mmt[MAX_MMTIMERS];
+ static uint32_t g_mmt_next = 1;
+ volatile unsigned hle_mmt_fired, hle_mmt_started;      /* a host's diagnostics */
+-static void *mmtimer(void *arg) {
++/* One timer's life (its first delay, its callbacks, its repeats), on a pool thread. */
++static void mmtimer_run(int i) {
+     __sync_fetch_and_add(&hle_mmt_started, 1);
+-    int i = (int)(intptr_t)arg;
++    g_mmt[i].thread = pthread_self();
+     uint32_t due = hle_ticks_ms() + g_mmt[i].delay;
+     for (;;) {
+         int32_t wait = (int32_t)(due - hle_ticks_ms());
+@@ -71,15 +72,51 @@ static void *mmtimer(void *arg) {
+         if ((int32_t)(hle_ticks_ms() - due) > 1000) due = hle_ticks_ms();   /* fell far behind: no catch-up storm */
+     }
+     g_mmt[i].used = 0;
++}
++
++/* The timers run on a pool of threads that wait for the next one instead of ending. A game that sets a one-shot
++ * timer every frame (The House of the Dead III's CRI middleware) otherwise made a host thread, a host stack and a
++ * 4 MB guest stack per event, mapped, touched and unmapped each time: most of a slow phone's CPU went there. A new
++ * pool thread is made only when every one is busy (timers that overlap), at most one per timer slot. */
++static pthread_mutex_t g_pool_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_pool_cond = PTHREAD_COND_INITIALIZER;
++static int g_pool_queue[MAX_MMTIMERS], g_pool_head, g_pool_count, g_pool_idle, g_pool_threads;
++static void *mmtimer_pool(void *arg) {
++    (void)arg;
++    for (;;) {
++        pthread_mutex_lock(&g_pool_mutex);
++        while (!g_pool_count) {
++            g_pool_idle++;
++            pthread_cond_wait(&g_pool_cond, &g_pool_mutex);
++            g_pool_idle--;
++        }
++        int i = g_pool_queue[g_pool_head];
++        g_pool_head = (g_pool_head + 1) % MAX_MMTIMERS, g_pool_count--;
++        pthread_mutex_unlock(&g_pool_mutex);
++        mmtimer_run(i);
++    }
+     return NULL;
+ }
++static int mmtimer_start(int i) {
++    pthread_mutex_lock(&g_pool_mutex);
++    if (g_pool_count >= MAX_MMTIMERS) { pthread_mutex_unlock(&g_pool_mutex); return 0; }
++    g_pool_queue[(g_pool_head + g_pool_count) % MAX_MMTIMERS] = i, g_pool_count++;
++    if (g_pool_idle < g_pool_count && g_pool_threads < MAX_MMTIMERS) {
++        pthread_t t;
++        if (pthread_create(&t, NULL, mmtimer_pool, NULL) == 0) pthread_detach(t), g_pool_threads++;
++        else if (!g_pool_threads) { g_pool_count--; pthread_mutex_unlock(&g_pool_mutex); return 0; }
++    }
++    pthread_cond_signal(&g_pool_cond);
++    pthread_mutex_unlock(&g_pool_mutex);
++    return 1;
++}
+ static void m_timeSetEvent(void) {             /* (delay, resolution, proc, user, flags) */
+     for (int i = 0; i < MAX_MMTIMERS; i++)
+         if (!g_mmt[i].used) {
+             g_mmt[i].used = 1, g_mmt[i].killed = 0, g_mmt[i].inflight = 0;
+             g_mmt[i].id = g_mmt_next++, g_mmt[i].delay = A32(0), g_mmt[i].proc = A32(2), g_mmt[i].user = A32(3), g_mmt[i].flags = A32(4);
+-            if (pthread_create(&g_mmt[i].thread, NULL, mmtimer, (void *)(intptr_t)i) != 0) { g_mmt[i].used = 0; RET(0, 5); }
+-            pthread_detach(g_mmt[i].thread);
++            memset(&g_mmt[i].thread, 0, sizeof g_mmt[i].thread);
++            if (!mmtimer_start(i)) { g_mmt[i].used = 0; RET(0, 5); }
+             RET(g_mmt[i].id, 5);
+         }
+     RET(0, 5);
 diff --git a/tools/lift/drive32.py b/tools/lift/drive32.py
-index 959dd16..3f46565 100644
+index 959dd16..b7d4086 100644
 --- a/tools/lift/drive32.py
 +++ b/tools/lift/drive32.py
 @@ -67,7 +67,7 @@ def write_part_table(out, entries):
@@ -192,7 +284,7 @@ index 959dd16..3f46565 100644
              t = read(op.imm & 0xFFFFFFFF, 6) or b''
              return t[:2] == bytes((0xFF, 0x25)) and int.from_bytes(t[2:], 'little') in setjmps
 diff --git a/tools/lift/lift32.py b/tools/lift/lift32.py
-index 91b8842..809d825 100644
+index 91b8842..2bad857 100644
 --- a/tools/lift/lift32.py
 +++ b/tools/lift/lift32.py
 @@ -71,6 +71,11 @@ MMX_BINOPS = {

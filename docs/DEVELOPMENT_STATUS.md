@@ -83,6 +83,17 @@ Medido en un Redmi Note 8 (Adreno 610) en partida; todo el dibujo va por OpenGL 
 - **Sin probar todavía en MediaTek** (Dimensity / Helio con Mali o PowerVR): el código evita lo propio de Adreno, pero no hay resultados de esos teléfonos.
 - Requisitos: Android 10+, ARM64 y OpenGL ES 3.0. Los teléfonos con Android de 32 bits (algunos Helio A / P con Android Go) no pueden instalarla: la memoria del juego (4 GB de direcciones) necesita un proceso de 64 bits.
 
+## 2026-12-03 (4): fin de partida, tirones y velocidad
+
+- **El mapa del recorrido tras GAME OVER se quedaba para siempre**: su final es una función (`0x46A380`) que el juego solo carga como constante (`mov eax, 0x46A380`) y llama luego por puntero; el lifter no la encontraba y la llamada fallaba 60 veces por segundo (`ICALL: unresolved VA 0x0046A380`). Un barrido de constantes `imm32` que apuntan a inicios de función tras relleno encontró 7 así; las 7 van en `REQUIRED_ENTRIES` (`scripts/generate_recomp.py`). Ahora: mapa → ranking → título → demo, como en la recreativa.
+- **Cómo mide el juego el tiempo** (0x4B30E0–0x4B3427): un paso de mundo por frame, objetivo fijo de 1/60 s (`0x5E2FB8`), `Sleep` con lo que sobra; si un frame se pasa, salta dibujos y acumula una deuda (`0x9D4A50`) que paga sin dormir. Por eso cada tirón se veía como una caída **y luego un acelerón**.
+- **Tirones**: un registro `[hitch]` (frames de más de 50 ms: tiempo del juego, esperando a otros hilos del invitado, texturas, lecturas) mostró dos causas:
+  - el hilo principal esperando 35–80 ms a otro hilo del invitado (con un hilo a la vez, el decodificador de sonido o el cargador): ahora **el hilo que dibuja tiene prioridad** (`host_lite.c`): solo cede la máquina si otro lleva más de 8 ms esperando, y los demás se la devuelven en cuanto la pide (los bucles miran cada 8192 vueltas);
+  - `ReadFile` leía del disco con la máquina tomada: ahora la suelta mientras lee.
+  - En el Redmi Note 8, la partida pasa de 25–35 a **36–51 fps**.
+- **Sin acelerones**: el tiempo de un frame por encima de 50 ms se resta del reloj del juego (`QueryPerformanceCounter`), así que tras una carga sigue donde estaba en vez de correr para alcanzarla; los frames solo lentos (30–45 fps) conservan su compensación y el juego su velocidad.
+- Botones: en los menús se puede tocar la opción; **mantener pulsado II** pregunta si salir al lanzador.
+
 ## Próximos pasos
 
 1. Manchas verdes del vídeo: otra instrucción MMX mal levantada en la compensación de movimiento (`KNOWN_ISSUES.md` 4); probar las funciones de Sofdec con `difftest` de PCRecomp.

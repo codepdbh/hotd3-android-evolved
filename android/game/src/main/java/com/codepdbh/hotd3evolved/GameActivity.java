@@ -1,5 +1,7 @@
 package com.codepdbh.hotd3evolved;
 
+import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Insets;
@@ -8,6 +10,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -25,6 +29,7 @@ import org.libsdl.app.SDLActivity;
  * The game: SDL3's activity running libmain.so (the recompiled hod3pc.exe on win32hle, Direct3D 8 on OpenGL ES 3).
  * A finger on the picture aims and shoots; a second finger reloads. Buttons on the right, held while touched:
  * pause (II), reload (R) and START (continue, start, the menus' accept). Touches on them never reach the game.
+ * Holding II asks whether to leave for the launcher (the game itself has no way out to Android).
  */
 public final class GameActivity extends SDLActivity {
     static final String EXTRA_BUTTON_SIZE = "button_size";    // dp, default 60
@@ -33,6 +38,9 @@ public final class GameActivity extends SDLActivity {
     static final String EXTRA_ARGS = "args";                  // the native main's arguments (LauncherActivity)
 
     private static native void nativeButton(int which, boolean down);
+    private static final int HOLD_TO_EXIT_MS = 800;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private AlertDialog exitDialog;
 
     @Override
     protected String[] getLibraries() {
@@ -91,10 +99,15 @@ public final class GameActivity extends SDLActivity {
         circle.setColor(0xCC1A0E0E);
         circle.setStroke(dp(2), 0xFFB3272A);
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), circle, null));
+        Runnable askExit = this::askExit;
         b.setOnTouchListener((v, e) -> {
             int a = e.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) { v.setPressed(true); nativeButton(which, true); }
-            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            if (a == MotionEvent.ACTION_DOWN) {
+                v.setPressed(true);
+                nativeButton(which, true);
+                if (which == 2) handler.postDelayed(askExit, HOLD_TO_EXIT_MS);
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                handler.removeCallbacks(askExit);
                 v.setPressed(false);
                 nativeButton(which, false);
                 if (a == MotionEvent.ACTION_UP) v.performClick();
@@ -104,6 +117,23 @@ public final class GameActivity extends SDLActivity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
         lp.topMargin = dp(12);
         column.addView(b, lp);
+    }
+
+    /** Back to the launcher: the game runs in its own process (:game), which simply ends. */
+    private void askExit() {
+        if (exitDialog != null && exitDialog.isShowing()) return;
+        exitDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(R.string.exit_title)
+                .setMessage(R.string.exit_message)
+                .setPositiveButton(R.string.exit_yes, (d, w) -> {
+                    startActivity(new Intent(this, LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                    finishAndRemoveTask();
+                    handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 300);
+                })
+                .setNegativeButton(R.string.exit_no, null)
+                .setOnDismissListener(d -> hideSystemBars())
+                .create();
+        exitDialog.show();
     }
 
     @Override

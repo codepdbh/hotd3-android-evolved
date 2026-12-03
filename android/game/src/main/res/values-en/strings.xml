@@ -33,7 +33,7 @@
     <string name="button_size">Button size: %1$d dp</string>
     <string name="button_alpha">Button opacity: %1$d %%</string>
     <string name="controls">Controls</string>
-    <string name="controls_help">Touch the screen to aim and shoot. A second finger or the R button reloads. START starts, continues and accepts in menus; II pauses; Back pauses too.\nGamepad: left stick aims, A or right trigger shoots, B, X or left trigger reloads, START and Select.</string>
+    <string name="controls_help">Touch the screen to aim and shoot. A second finger or the R button reloads. START starts, continues and accepts in menus; II pauses (hold it to leave for the launcher); Back pauses too. In menus you can also touch the option.\nGamepad: left stick aims, A or right trigger shoots, B, X or left trigger reloads, START and Select.</string>
     <string name="diagnostics">Diagnostics</string>
     <string name="about">About</string>
     <string name="exit">Exit</string>
@@ -61,4 +61,8 @@
     <string name="import_no_space">Not enough space: %1$d MB needed, %2$d MB free</string>
     <string name="pause">Pause</string>
     <string name="reload">Reload</string>
+    <string name="exit_title">Leave the game?</string>
+    <string name="exit_message">You go back to the launcher. The game in progress is lost.</string>
+    <string name="exit_yes">Leave</string>
+    <string name="exit_no">Keep playing</string>
 </resources>

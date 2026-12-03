@@ -15,6 +15,7 @@
 #include <GLES3/gl3.h>
 #include <EGL/egl.h>
 #include <math.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +56,15 @@ static int g_w = 640, g_h = 480;
 static int g_fw = 640, g_fh = 480, g_samples = 1;
 static float g_sx = 1, g_sy = 1;   /* guest pixel -> back buffer pixel */
 static float g_shape = 4.0f / 3.0f;   /* the picture's width / height on screen */
-static int g_client_arrays;   /* vertices from client memory (no GL_EXT_buffer_storage), see stream_data */
+static int g_client_arrays;
+/* per frame, for the hitch log: textures decoded and uploaded, and the time that took */
+static unsigned g_frame_uploads, g_frame_textures_new;
+static uint64_t g_frame_upload_ns;
+extern volatile uint64_t hle_read_bytes;
+uint64_t hle_thread_mach_wait_ns(void);
+extern volatile uint64_t hle_qpc_hidden_us;
+void hle_set_priority_thread(void);
+static uint64_t now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }   /* vertices from client memory (no GL_EXT_buffer_storage), see stream_data */
 static int g_stencil_ever;   /* the game has used the stencil test (else the stencil's contents never matter) */
 static float g_aniso;
 static GLuint g_resolve_fbo, g_resolve_color;
@@ -79,7 +88,6 @@ static void* scratch(size_t n)
  * written out and the file removed */
 static int g_dump;
 static unsigned g_draws, g_draws_last;
-#include <time.h>
 #include <unistd.h>
 
 /* --- the program ---------------------------------------------------------------------------------------------- */
@@ -458,7 +466,9 @@ static GLuint texture_for_draw(uint32_t handle)
     texture_bind(t);
     for (uint32_t level = 0; level < t->levels; level++) {
         if (!t->pending[level]) continue;
+        uint64_t began = now_ns();
         texture_upload_bound(t, level, t->pending[level]);
+        g_frame_upload_ns += now_ns() - began, g_frame_uploads++;
         free(t->pending[level]);
         t->pending[level] = NULL;
     }
@@ -478,6 +488,7 @@ uint32_t d3d8_backend_texture_new(uint32_t guest, uint32_t w, uint32_t h, uint32
     }
     Texture* t = calloc(1, sizeof(*t) + levels * sizeof(t->pending[0]));
     if (!t) return 0;
+    g_frame_textures_new++;
     t->width = w;
     t->height = h;
     t->levels = levels;
@@ -513,6 +524,8 @@ void d3d8_backend_texture_upload(uint32_t handle, uint32_t guest, uint32_t level
     (void)guest;
     Texture* t = texture_at(handle);
     if (!t || level >= t->levels || !data) return;
+    uint64_t began = now_ns();
+    g_frame_uploads++;
     const int deferred = eglGetCurrentContext() == EGL_NO_CONTEXT;
     const size_t size = (size_t)w * h * 4;
     uint8_t* rgba = deferred ? malloc(size) : scratch(size);
@@ -539,6 +552,7 @@ void d3d8_backend_texture_upload(uint32_t handle, uint32_t guest, uint32_t level
         texture_bind(t);
         texture_upload_bound(t, level, rgba);
     }
+    g_frame_upload_ns += now_ns() - began;
 }
 
 /* --- state -------------------------------------------------------------------------------------------------- */
@@ -921,6 +935,10 @@ void d3d8_backend_present(void)
     glColorMask(1, 1, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glBlitFramebuffer(0, 0, g_fw, g_fh, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    {   /* the thread that draws is the game's main loop: it gets the machine first (host_lite.c) */
+        static int marked;
+        if (!marked) marked = 1, hle_set_priority_thread();
+    }
     {   /* frames per second and where the time goes, every 5 s: the game (lifted code + HLE) vs. present + swap */
         static uint64_t window_start, game_ns, present_ns, last_end;
         static unsigned window_frames, draws_at_start;
@@ -933,6 +951,24 @@ void d3d8_backend_present(void)
         if (last_end) game_ns += before - last_end;
         present_ns += after - before;
         quality_adapt(after, after - before, 1, g_draws - g_draws_last), g_draws_last = g_draws;
+        {   /* a frame far over its 1/60 s: the game then skips drawing and races to catch up */
+            static uint64_t prev_after, read_before, wait_before;
+            uint64_t read_now = hle_read_bytes, wait_now = hle_thread_mach_wait_ns();
+            if (prev_after && after - prev_after > 50000000ull)
+                fprintf(stderr, "[hitch] %.0f ms: game %.1f ms (%.1f waiting for other guest threads), swap %.1f ms, "
+                        "%u textures new, %u uploads (%.1f ms), %llu KB read\n",
+                        (after - prev_after) / 1e6, last_end ? (before - last_end) / 1e6 : 0.0, (wait_now - wait_before) / 1e6,
+                        (after - before) / 1e6, g_frame_textures_new, g_frame_uploads, g_frame_upload_ns / 1e6,
+                        (unsigned long long)((read_now - read_before) >> 10));
+            /* The game steps its world at 1/60 s and, after a long frame, races through the time it lost (drawing
+             * nothing) until it catches up: after a stall the play ran visibly fast. A stall's time beyond 50 ms is
+             * taken out of the game's clock (QueryPerformanceCounter), so it carries on from where it was instead;
+             * frames merely slow (a phone at 30-45 fps) keep their catching up, and the game its speed. */
+            if (prev_after && after - prev_after > 50000000ull)
+                hle_qpc_hidden_us += (after - prev_after - 50000000ull) / 1000u;
+            prev_after = after, read_before = read_now, wait_before = wait_now;
+            g_frame_uploads = g_frame_textures_new = 0, g_frame_upload_ns = 0;
+        }
         last_end = after;
         if (!window_start) window_start = after, draws_at_start = g_draws;
         window_frames++;

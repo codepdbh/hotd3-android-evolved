@@ -35,7 +35,7 @@
     <string name="button_size">Tamaño de los botones: %1$d dp</string>
     <string name="button_alpha">Opacidad de los botones: %1$d %%</string>
     <string name="controls">Controles</string>
-    <string name="controls_help">Toca la pantalla para apuntar y disparar. Un segundo dedo o el botón R recarga. START empieza, continúa y acepta en los menús; II pausa; Atrás también pausa.\nMando: stick izquierdo apunta, A o gatillo derecho dispara, B, X o gatillo izquierdo recarga, START y Select.</string>
+    <string name="controls_help">Toca la pantalla para apuntar y disparar. Un segundo dedo o el botón R recarga. START empieza, continúa y acepta en los menús; II pausa (mantenlo pulsado para salir al lanzador); Atrás también pausa. En los menús también puedes tocar la opción.\nMando: stick izquierdo apunta, A o gatillo derecho dispara, B, X o gatillo izquierdo recarga, START y Select.</string>
     <string name="diagnostics">Diagnóstico</string>
     <string name="about">Acerca de</string>
     <string name="exit">Salir</string>
@@ -63,4 +63,8 @@
     <string name="import_no_space">No hay espacio: hacen falta %1$d MB y hay %2$d MB libres</string>
     <string name="pause">Pausa</string>
     <string name="reload">Recargar</string>
+    <string name="exit_title">¿Salir del juego?</string>
+    <string name="exit_message">Vuelves al lanzador. Se pierde la partida en curso.</string>
+    <string name="exit_yes">Salir</string>
+    <string name="exit_no">Seguir jugando</string>
 </resources>

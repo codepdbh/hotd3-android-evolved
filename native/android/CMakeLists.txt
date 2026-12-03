@@ -25,7 +25,10 @@ list(FILTER RT_SOURCES EXCLUDE REGEX "d3d8_backend_null\\.c$")
 
 add_library(main SHARED ${GEN_SOURCES} ${HLE_SOURCES} ${RT_SOURCES})
 target_include_directories(main PRIVATE ${RT32} ${HLE} ${GEN} ${ROOT}/runtime/graphics ${ROOT}/runtime/input)
-target_compile_definitions(main PRIVATE HOTD3_NO_MAIN)
+target_compile_definitions(main PRIVATE HOTD3_NO_MAIN
+    # loops look at handing the machine over every 8192 back edges (65536 upstream): a sound decoder or loader gives
+    # it back to the drawing thread within a fraction of a millisecond (host_lite.c's priority thread)
+    RECOMP_YIELD_EVERY=0x2000u)
 # the lifted C: -O2 (measured on a Redmi Note 8 in play, where one core runs the game: see DEVELOPMENT_STATUS);
 # everything is built without warnings, the generated code's are expected
 set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")

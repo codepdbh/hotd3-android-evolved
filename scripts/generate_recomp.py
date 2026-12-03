@@ -31,8 +31,11 @@ STATIC_SETJMPS = (0x00535018,)
 # sub_XXXXXXXX. _setjmp3 / longjmp: they must save and restore the guest's registers and resume the lifted body
 # after its setjmp call, which only the runtime can do (native/desktop/host_native32.c, runtime for Android).
 HOST_REPLACED = (0x00535018, 0x00534F9C)
-# A callback returned as a code address, called indirectly after the opening movie.
-REQUIRED_ENTRIES = {0x004A6D90}
+# Code addresses the lifter cannot find by itself: functions only ever loaded as a constant (mov eax, imm32) and
+# called later through a pointer, as callbacks or task bodies. 0x4A6D90 runs after the opening movie; 0x46A380 ends
+# the route map after a game over (without it the map stayed forever, its call failing 60 times a second); the rest
+# are of the same kind (scripts/find_seeds.py style scan: an imm32 at a function start right after padding).
+REQUIRED_ENTRIES = {0x004A6D90, 0x0046A380, 0x0040FD90, 0x0041F940, 0x0049D250, 0x0049D310, 0x0049E100, 0x0049FDE0}
 
 
 def rename_host_replaced(out: str) -> int:

@@ -25,10 +25,55 @@ index fb5e250..26cc2f9 100644
      return (uint32_t)lo;
  }
 diff --git a/runtime/win32hle/host_lite.c b/runtime/win32hle/host_lite.c
-index 3a536fd..35f11bd 100644
+index 3a536fd..de1b36d 100644
 --- a/runtime/win32hle/host_lite.c
 +++ b/runtime/win32hle/host_lite.c
-@@ -185,6 +185,19 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
+@@ -108,10 +108,44 @@ static pthread_mutex_t g_hand_mx = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t  g_hand_cv = PTHREAD_COND_INITIALIZER;
+ static volatile int    g_hand_watchers;
+ #endif
++/* how long this thread has waited for the machine (a host's diagnostics: time another guest thread held it) */
++static __thread uint64_t t_mach_wait_ns;
++/* A priority thread (the host's: the one that draws, hle_set_priority_thread) keeps the machine while it runs and
++ * hands it over only once another thread has waited HLE_PRIORITY_PATIENCE_NS; the others hand it back as soon as
++ * it waits. With one guest thread at a time, plain turns made a game's main loop wait for its sound decoder and
++ * loader (on Windows they ran beside it): frames of 35-80 ms on a slow phone. */
++#define HLE_PRIORITY_PATIENCE_NS 8000000ull
++static __thread int t_priority;
++static volatile int g_others_waiting;
++static volatile uint64_t g_others_waiting_since;
++static uint64_t mono_ns(void) {
++    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++}
++void hle_set_priority_thread(void) { t_priority = 1; }
++/* at a turn point (a loop's back edge, an import call): whether to hand the machine over */
++static int should_yield(void) {
++    if (!g_waiters) return 0;
++    if (!t_priority) return 1;
++    return g_others_waiting && mono_ns() - g_others_waiting_since > HLE_PRIORITY_PATIENCE_NS;
++}
++uint64_t hle_thread_mach_wait_ns(void) { return t_mach_wait_ns; }
+ static void mach_take(void) {
++    if (!t_priority && __sync_fetch_and_add(&g_others_waiting, 1) == 0) g_others_waiting_since = mono_ns();
+     __sync_fetch_and_add(&g_waiters, 1);
++#ifndef __EMSCRIPTEN__
++    if (pthread_mutex_trylock(&g_mach)) {
++        struct timespec a, b;
++        clock_gettime(CLOCK_MONOTONIC, &a);
++        pthread_mutex_lock(&g_mach);
++        clock_gettime(CLOCK_MONOTONIC, &b);
++        t_mach_wait_ns += (uint64_t)(b.tv_sec - a.tv_sec) * 1000000000ull + (uint64_t)(b.tv_nsec - a.tv_nsec);
++    }
++#else
+     pthread_mutex_lock(&g_mach);
++#endif
+     __sync_fetch_and_sub(&g_waiters, 1);
++    if (!t_priority && __sync_fetch_and_sub(&g_others_waiting, 1) > 1) g_others_waiting_since = mono_ns();
+     g_owner_gen++;
+     hle_dbg_takes++;
+ #ifndef __EMSCRIPTEN__
+@@ -185,6 +219,19 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
  typedef struct { regs_t r; int depth, inited; } mstate;
  static __thread mstate g_ms;
  
@@ -48,7 +93,7 @@ index 3a536fd..35f11bd 100644
  void mach_enter(void) {
      if (g_ms.depth++ == 0) {
          if (!g_ms.inited) {
-@@ -194,6 +207,9 @@ void mach_enter(void) {
+@@ -194,6 +241,9 @@ void mach_enter(void) {
              g_ms.r.fs     = make_tib(lo, lo + GUEST_STACK);
              g_ms.r.fpu_cw = 0x027F;
              g_ms.inited   = 1;
@@ -58,7 +103,7 @@ index 3a536fd..35f11bd 100644
          }
          mach_take();
          regs_load(&g_ms.r);
-@@ -244,7 +260,20 @@ void hle_yield(void) {
+@@ -244,7 +294,20 @@ void hle_yield(void) {
  /* ------------------------------------------------------------- dispatch
   * recomp_lookup searches the generated dispatch table (declared extern in
   * recomp_types.h; defined by the lifted program, or the selftest). */
@@ -79,11 +124,43 @@ index 3a536fd..35f11bd 100644
      uint32_t lo = 0, hi = recomp_dispatch_count;
      while (lo < hi) {
          uint32_t mid = lo + (hi - lo) / 2, m = recomp_dispatch_table[mid].address;
+@@ -345,7 +408,7 @@ uint64_t hle_ticks_ns(uint64_t d) {
+ }
+ static void shim_entry(void) {
+     uint32_t i = g_pending_shim;
+-    if (g_waiters) hle_yield();
++    if (should_yield()) hle_yield();
+     g_last_import_va = g_shim[i].va;                     /* again: the thread that ran meanwhile set its own */
+     g_cur_import = g_shim[i].name;
+     if (!(hle_shim_timing && t_is_main)) { g_shim[i].fn(); return; }
+@@ -414,7 +477,7 @@ uint32_t hle_call_guest(uint32_t va, int nargs, const uint32_t *args) {
+ }
+ 
+ /* Loops in lifted code hand the machine over too (RECOMP_BACKEDGE). */
+-static void yield_hook(void) { hle_yield(); }
++static void yield_hook(void) { if (should_yield()) hle_yield(); }
+ __attribute__((constructor)) static void install_yield_hook(void) { recomp_yield_hook = yield_hook; }
+ 
+ /* ---------------------------------------------------------- handles
 diff --git a/runtime/win32hle/kernel32.c b/runtime/win32hle/kernel32.c
-index 6d59508..0a506be 100644
+index 6d59508..f27b045 100644
 --- a/runtime/win32hle/kernel32.c
 +++ b/runtime/win32hle/kernel32.c
-@@ -366,7 +366,8 @@ static void k_InterlockedExchangeAdd(void) { RET(__sync_fetch_and_add((volatile
+@@ -279,9 +279,12 @@ static uint32_t ticks_ms(void) {
+ uint32_t hle_ticks_ms(void) { return ticks_ms(); }
+ static void k_GetTickCount(void) { RET(ticks_ms(), 0); }
+ static void k_QueryPerformanceFrequency(void) { if (A32(0)) MEM32(A32(0)) = 1000000u, MEM32(A32(0) + 4) = 0; RET(1, 1); }
++/* Time a host takes out of the guest's performance counter: a stall it does not want the game to catch up on by
++ * racing (frames far over their time, from the host's side: loading on a slow phone). Only ever grows. */
++volatile uint64_t hle_qpc_hidden_us;
+ static void k_QueryPerformanceCounter(void) {
+     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+-    uint64_t us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
++    uint64_t us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u - hle_qpc_hidden_us;
+     if (A32(0)) MEM32(A32(0)) = (uint32_t)us, MEM32(A32(0) + 4) = (uint32_t)(us >> 32);
+     RET(1, 1);
+ }
+@@ -366,7 +369,8 @@ static void k_InterlockedExchangeAdd(void) { RET(__sync_fetch_and_add((volatile
  static void k_InterlockedCompareExchange(void) { RET(__sync_val_compare_and_swap((volatile uint32_t *)APTR(0), A32(2), A32(1)), 3); }
  
  /* --- events, mutexes, semaphores, waits --- */
@@ -93,7 +170,7 @@ index 6d59508..0a506be 100644
  typedef struct { uint32_t owner, count; } hmutex;
  typedef struct { int32_t count, max; } hsem;
  typedef struct { char name[128]; uint32_t h; } named_t;
-@@ -397,7 +398,14 @@ void hle_set_event(uint32_t h) { hevent *e = (hevent *)hle_handle_obj(h, HLE_H_E
+@@ -397,7 +401,14 @@ void hle_set_event(uint32_t h) { hevent *e = (hevent *)hle_handle_obj(h, HLE_H_E
  static void k_OpenEventA(void) { uint32_t h = named_find(ASTR(2)); if (!h) g_last_error = 2; RET(h, 3); }
  static void k_SetEvent(void)   { hevent *e = (hevent *)hle_handle_obj(A32(0), HLE_H_EVENT); if (e) e->signaled = 1; RET(e ? 1u : 0u, 1); }
  static void k_ResetEvent(void) { hevent *e = (hevent *)hle_handle_obj(A32(0), HLE_H_EVENT); if (e) e->signaled = 0; RET(e ? 1u : 0u, 1); }
@@ -109,7 +186,7 @@ index 6d59508..0a506be 100644
  
  static void k_CreateMutexA(void) {                       /* (sa, initialOwner, name) */
      static int closer;
-@@ -472,7 +480,7 @@ static int try_take(uint32_t h) {
+@@ -472,7 +483,7 @@ static int try_take(uint32_t h) {
   * on Windows the wait holds the object and wakes signalled; here the closed
   * handle is seen on a later poll, so it counts as signalled then. Invalid on
   * the first poll is invalid. */
@@ -118,7 +195,7 @@ index 6d59508..0a506be 100644
      uint32_t start = ticks_ms();
      for (int first = 1;; first = 0) {
          if (all) {
-@@ -481,6 +489,8 @@ uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
+@@ -481,6 +492,8 @@ uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
              if (ready) return WAIT_OBJECT_0;           /* ponytail: takes as it checks; a partial take is not undone */
          } else {
              for (int i = 0; i < n; i++) {
@@ -127,7 +204,7 @@ index 6d59508..0a506be 100644
                  int r = try_take(h[i]);
                  if (r < 0 && first) { g_last_error = ERROR_INVALID_HANDLE; return WAIT_FAILED; }
                  if (r) return WAIT_OBJECT_0 + (uint32_t)i;
-@@ -493,6 +503,19 @@ uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
+@@ -493,6 +506,19 @@ uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
          if (timeout == 0) return WAIT_TIMEOUT;
      }
  }
@@ -186,6 +263,35 @@ index b4b150c..b1b3f54 100644
      { "ExitThread",                   k_ExitThread },
      { "GetExitCodeThread",            k_GetExitCodeThread },
      { "SetThreadPriority",            k_SetThreadPriority },
+diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
+index 8ec90c5..16a9983 100644
+--- a/runtime/win32hle/kernel32_ext.c
++++ b/runtime/win32hle/kernel32_ext.c
+@@ -148,18 +148,24 @@ static void k_CreateFileA(void) {
+     RET(new_file(fd), 7);
+ }
+ 
++volatile uint64_t hle_read_bytes;   /* a host's diagnostics: bytes read by ReadFile */
+ static void k_ReadFile(void) {                           /* (h,buf,n,&read,ovl) */
+     int fd = fd_of(A32(0));
+     uint8_t *buf = (uint8_t *)APTR(1);
+     uint32_t n = A32(2), *pr = (uint32_t *)APTR(3), got = 0;
+     if (pr) *pr = 0;
+     if (fd < 0) { hle_set_last_error(ERROR_INVALID_HANDLE); RET(0, 5); }
++    /* the machine is given up while the disk works: a loader or a sound stream reading must not stop the game's
++     * other threads (on Windows they run on) */
++    hle_block_begin();
+     while (got < n) {
+         ssize_t r = read(fd, buf + got, n - got);
+         if (r < 0 && errno == EINTR) continue;
+         if (r <= 0) break;
+         got += (uint32_t)r;
+     }
++    hle_block_end();
++    __sync_fetch_and_add(&hle_read_bytes, got);
+     if (pr) *pr = got;
+     RET(1, 5);                                           /* EOF is success with 0 read */
+ }
 diff --git a/runtime/win32hle/winmm.c b/runtime/win32hle/winmm.c
 index 817c448..d134a7a 100644
 --- a/runtime/win32hle/winmm.c

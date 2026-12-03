@@ -42,6 +42,6 @@ python -I scripts/generate_recomp.py <juego>/hod3pc.exe
 cd android; .\gradlew.bat assembleDebug   # game/build/outputs/apk/debug/game-debug.apk
 ```
 
-En la app, «Importar carpeta del juego» copia la carpeta elegida a la memoria privada y comprueba el SHA-256 de `hod3pc.exe`). Mantener pulsado II durante la partida pregunta si volver al lanzador.
+En la app, «Importar carpeta del juego» copia la carpeta elegida a la memoria privada y comprueba el SHA-256 de `hod3pc.exe`. Mantener pulsado II durante la partida pregunta si volver al lanzador.
 
 Proyecto no oficial, sin relación con SEGA.

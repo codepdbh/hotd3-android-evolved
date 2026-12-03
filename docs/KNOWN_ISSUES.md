@@ -15,4 +15,5 @@
    Siguiente: comparar con el ejecutable original (mismo vídeo, mismo frame) y medir si las manchas son de macrobloques predichos (P/B) o de la conversión YUV → RGB.
 7. **SuspendThread sobre otro hilo en marcha** no lo detiene (win32hle ejecuta un hilo del invitado a la vez); solo el que se suspende a sí mismo espera de verdad.
 8. **KeyMask.dll** se carga pero su código no se ejecuta (`StartKeyMask` / `StopKeyMask` sin respuesta): solo bloquea teclas de Windows, sin efecto en Android.
-9. **En teléfonos modestos la partida va a 25–33 fps** (Redmi Note 8, Adreno 610, Snapdragon 665): el límite es la CPU (el código levantado y los traspasos entre hilos del invitado), no la GPU. Bajar la calidad gráfica no lo mejora; la calidad automática lo detecta y se queda en 2× sin MSAA.
+9. **En teléfonos modestos la partida va a 25–33 fps** (Redmi Note 8, Adreno 610, Snapdragon 665): el límite es la CPU (el código levantado y los traspasos entre hilos del invitado), no la GPU. Bajar la calidad gráfica no lo mejora; la calidad automática lo detecta y se queda en HD 720p sin MSAA. Full HD es demasiado para el Adreno 610 (14–18 fps).
+10. **GPU de MediaTek (Mali en Dimensity / Helio G, PowerVR en Helio A / P) sin probar**: no hay resultados en esos teléfonos. Si algo falla, el diagnóstico del lanzador incluye la GPU y el registro.

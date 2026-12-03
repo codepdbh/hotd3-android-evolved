@@ -302,18 +302,20 @@ static void start_audio(void)
 }
 
 extern int hotd3_language, hotd3_framerate;
-int hotd3_render_scale = 0;   /* d3d8_backend_gles.c: 0 = automatic */
+int hotd3_render_height = 0;  /* d3d8_backend_gles.c: 0 = automatic, -1 = the screen's own, else 480 / 720 / 1080 */
 int hotd3_msaa = 0;          /* samples: 0 = automatic (4), -1 = off */
-int hotd3_adaptive = 1;      /* quality steps down by itself unless --scale or --msaa fix it */
+int hotd3_persistent = 1;    /* 0: stream vertices without GL_EXT_buffer_storage (as on drivers without it) */
+int hotd3_adaptive = 1;      /* quality steps down by itself unless --height fixes it */
 
 static void option(const char* name, const char* value, const char** aspect)
 {
     if (!strcmp(name, "--aspect")) *aspect = value;
     else if (!strcmp(name, "--language")) hotd3_language = atoi(value);
     else if (!strcmp(name, "--framerate")) hotd3_framerate = atoi(value);
-    else if (!strcmp(name, "--scale")) hotd3_render_scale = atoi(value), hotd3_adaptive = 0;
-    else if (!strcmp(name, "--msaa")) hotd3_msaa = atoi(value), hotd3_adaptive = 0;
+    else if (!strcmp(name, "--height")) hotd3_render_height = atoi(value), hotd3_adaptive = !hotd3_render_height;
+    else if (!strcmp(name, "--msaa")) hotd3_msaa = atoi(value);
     else if (!strcmp(name, "--adaptive")) hotd3_adaptive = atoi(value);
+    else if (!strcmp(name, "--persistent")) hotd3_persistent = atoi(value);
     else if (!strcmp(name, "--profile")) g_profile = atoi(value);
 }
 

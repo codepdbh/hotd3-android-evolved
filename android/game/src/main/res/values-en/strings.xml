@@ -15,12 +15,19 @@
         <item>Full screen (stretched)</item>
         <item>Original 4:3 (with bars)</item>
     </string-array>
-    <string name="quality">Graphics quality</string>
-    <string-array name="qualities">
+    <string name="resolution">Resolution</string>
+    <string-array name="resolutions">
         <item>Automatic (recommended)</item>
-        <item>Maximum</item>
-        <item>Balanced</item>
-        <item>Performance</item>
+        <item>Screen native</item>
+        <item>Full HD 1080p</item>
+        <item>HD 720p</item>
+        <item>Original 480p</item>
+    </string-array>
+    <string name="antialias">Antialiasing (smooth edges)</string>
+    <string-array name="antialiases">
+        <item>MSAA 4×</item>
+        <item>MSAA 2×</item>
+        <item>Off</item>
     </string-array>
     <string name="show_buttons">On-screen touch buttons</string>
     <string name="button_size">Button size: %1$d dp</string>

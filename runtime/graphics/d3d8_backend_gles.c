@@ -49,12 +49,17 @@ static void stream_init(StreamBuffer* st, GLenum target, size_t size);
 static void stream_next_frame(StreamBuffer* st);
 static StreamBuffer g_vertex_stream, g_index_stream;
 static int g_w = 640, g_h = 480;
-/* Quality, all on the GPU: the game's 640 x 480 is drawn at g_scale times that size (fbo g_fw x g_fh) with g_samples
- * MSAA samples, resolved and scaled into the window at Present; mipmapped textures get anisotropic filtering. */
-static int g_scale = 1, g_fw = 640, g_fh = 480, g_samples = 1;
+/* Quality, all on the GPU: the game's 640 x 480 is drawn at g_fw x g_fh (a height such as 720 or 1080, the width
+ * following the picture's shape on screen, so a stretched picture is drawn at its final size) with g_samples MSAA
+ * samples, resolved and scaled into the window at Present; mipmapped textures get anisotropic filtering. */
+static int g_fw = 640, g_fh = 480, g_samples = 1;
+static float g_sx = 1, g_sy = 1;   /* guest pixel -> back buffer pixel */
+static float g_shape = 4.0f / 3.0f;   /* the picture's width / height on screen */
+static int g_client_arrays;   /* vertices from client memory (no GL_EXT_buffer_storage), see stream_data */
+static int g_stencil_ever;   /* the game has used the stencil test (else the stencil's contents never matter) */
 static float g_aniso;
 static GLuint g_resolve_fbo, g_resolve_color;
-extern int hotd3_render_scale, hotd3_msaa;   /* the platform's (launcher) choices: 0 = automatic */
+extern int hotd3_render_height, hotd3_msaa, hotd3_persistent;   /* the platform's (launcher) choices: 0 = automatic */
 static void quality_set(int level);
 void hotd3_platform_window_size(int* w, int* h);
 static uint8_t* g_scratch;
@@ -139,15 +144,17 @@ static const char* VS =
 
 static const char* FS =
     "#version 300 es\n"
+    /* colours in mediump (16 bits on Adreno, Mali and PowerVR: twice as fast); texture coordinates and fog distances
+     * in highp, where 16 bits would wobble on tiled textures and far walls */
     "precision mediump float;\n"
     "in vec4 v_diffuse, v_specular;\n"
-    "in vec2 v_tex;\n"
-    "in float v_fogz;\n"
+    "in highp vec2 v_tex;\n"
+    "in highp float v_fogz;\n"
     "uniform sampler2D u_tex0, u_tex1;\n"
     "uniform bool u_has_tex0, u_has_tex1, u_specular_add, u_fog;\n"
     "uniform int u_cop[2], u_ca1[2], u_ca2[2], u_aop[2], u_aa1[2], u_aa2[2];\n"
     "uniform vec4 u_tfactor, u_fog_color;\n"
-    "uniform float u_fog_start, u_fog_end;\n"
+    "uniform highp float u_fog_start, u_fog_end;\n"
     "uniform int u_alpha_func;\n"                 /* D3DCMPFUNC, 8 = always */
     "uniform float u_alpha_ref;\n"
     "out vec4 o_color;\n"
@@ -187,7 +194,8 @@ static const char* FS =
     "  }\n"
     "  if (u_specular_add) cur.rgb = min(cur.rgb + v_specular.rgb, 1.0);\n"
     "  if (!alpha_pass(cur.a)) discard;\n"
-    "  if (u_fog) cur.rgb = mix(u_fog_color.rgb, cur.rgb, clamp((u_fog_end - v_fogz) / max(u_fog_end - u_fog_start, 1e-4), 0.0, 1.0));\n"
+    "  if (u_fog) { highp float f = (u_fog_end - v_fogz) / max(u_fog_end - u_fog_start, 1e-4);\n"
+    "    cur.rgb = mix(u_fog_color.rgb, cur.rgb, clamp(f, 0.0, 1.0)); }\n"
     "  o_color = cur;\n"
     "}\n";
 
@@ -216,15 +224,24 @@ static struct {
 } L;
 
 /* --- quality levels -------------------------------------------------------------------------------------------- */
-static struct { int scale, samples; } g_level[4];
+static struct { int height, samples; } g_level[8];
 static int g_levels, g_level_now;
 extern int hotd3_adaptive;   /* the platform's: 1 = step down by itself (nothing forced by the launcher) */
 static int g_adaptive;
 
-static void quality_add(int scale, int samples)
+static void quality_add(int height, int samples)
 {
-    for (int i = 0; i < g_levels; i++) if (g_level[i].scale == scale && g_level[i].samples == samples) return;
-    if (g_levels < 4) g_level[g_levels].scale = scale, g_level[g_levels].samples = samples, g_levels++;
+    for (int i = 0; i < g_levels; i++) if (g_level[i].height == height && g_level[i].samples == samples) return;
+    if (g_levels < 8) g_level[g_levels].height = height, g_level[g_levels].samples = samples, g_levels++;
+}
+
+/* a guest rectangle (D3D: top-left origin) in back buffer pixels (GL: bottom-left), edges rounded so that rectangles
+ * side by side stay side by side at any size */
+static void to_fbo(int32_t l, int32_t t, int32_t r, int32_t b, GLint* out)
+{
+    GLint x0 = (GLint)lroundf(l * g_sx), x1 = (GLint)lroundf(r * g_sx);
+    GLint y0 = (GLint)lroundf((g_h - b) * g_sy), y1 = (GLint)lroundf((g_h - t) * g_sy);
+    out[0] = x0, out[1] = y0, out[2] = x1 - x0, out[3] = y1 - y0;
 }
 
 /* (re)makes the back buffer for a level. The guest uses X8R8G8B8: its destination alpha is opaque even after an
@@ -232,8 +249,22 @@ static void quality_add(int scale, int samples)
 static void quality_set(int level)
 {
     g_level_now = level;
-    g_scale = g_level[level].scale, g_samples = g_level[level].samples;
-    g_fw = g_w * g_scale, g_fh = g_h * g_scale;
+    g_samples = g_level[level].samples;
+    g_fh = g_level[level].height;
+    g_fw = (int)lroundf(g_fh * g_shape);
+    GLint max_size = 0;
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_size);
+    if (g_fw > max_size) g_fh = (int)(g_fh * (float)max_size / g_fw), g_fw = max_size;
+    if (g_fh > max_size) g_fh = max_size;
+    g_sx = (float)g_fw / g_w, g_sy = (float)g_fh / g_h;
+    if (g_samples > 1) {   /* what this GPU takes for both formats (PowerVR / Mali may differ from GL_MAX_SAMPLES) */
+        GLint color_max = 0, depth_max = 0;
+        glGetInternalformativ(GL_RENDERBUFFER, GL_RGB8, GL_SAMPLES, 1, &color_max);
+        glGetInternalformativ(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, GL_SAMPLES, 1, &depth_max);
+        GLint most = color_max < depth_max ? color_max : depth_max;
+        if (most > 0 && g_samples > most) g_samples = most;
+    }
+retry:
     glBindRenderbuffer(GL_RENDERBUFFER, g_color);
     glRenderbufferStorageMultisample(GL_RENDERBUFFER, g_samples > 1 ? g_samples : 0, GL_RGB8, g_fw, g_fh);
     glBindRenderbuffer(GL_RENDERBUFFER, g_depth);
@@ -241,7 +272,11 @@ static void quality_set(int level)
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_color);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_depth);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fprintf(stderr, "[gles] back buffer incomplete\n");
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "[gles] back buffer %dx%d MSAA %dx incomplete (0x%x)\n", g_fw, g_fh, g_samples, status);
+        if (g_samples > 1) { g_samples = 1; goto retry; }   /* without MSAA, which every OpenGL ES 3 takes */
+    }
     if (g_samples > 1) {
         glBindRenderbuffer(GL_RENDERBUFFER, g_resolve_color);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB8, g_fw, g_fh);
@@ -252,31 +287,40 @@ static void quality_set(int level)
     glClearColor(0, 0, 0, 1);
     glClearDepthf(1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    fprintf(stderr, "[gles] quality level %d/%d: drawn at %dx%d (x%d), MSAA %dx\n", level + 1, g_levels, g_fw, g_fh, g_scale, g_samples);
+    fprintf(stderr, "[gles] quality level %d/%d: drawn at %dx%d, MSAA %dx\n", level + 1, g_levels, g_fw, g_fh, g_samples);
 }
 
-/* Adaptive quality, judged every 3 s of play: when the swap (where the driver waits for the GPU) takes long enough
- * to cost frames, one level down. Never back up: no back and forth. Not while the game is loading (few draws). */
+/* Adaptive quality, judged every 3 s of play (not while loading: few draws). It starts at 720p; when the swap (where
+ * the driver waits for the GPU) is a real share of the frame twice running, one level down, and the levels above are
+ * closed for good; when the GPU idles three times running, it tries one level up. */
+static int g_level_cap;   /* the best level still allowed */
 static void quality_adapt(uint64_t now, uint64_t present_ns, unsigned frames, unsigned draws)
 {
     static uint64_t window_start, gpu_ns;
     static unsigned window_frames, window_draws;
-    if (!g_adaptive || g_level_now + 1 >= g_levels) return;
+    static int slow_runs, idle_runs;
+    if (!g_adaptive) return;
     if (!window_start) window_start = now;
     gpu_ns += present_ns, window_frames += frames, window_draws += draws;
     if (now - window_start < 3000000000ull) return;
     double fps = window_frames / ((now - window_start) / 1e9), gpu_ms = gpu_ns / 1e6 / (window_frames ? window_frames : 1);
     unsigned per_frame = window_frames ? window_draws / window_frames : 0;
     window_start = now, gpu_ns = 0, window_frames = window_draws = 0;
-    /* the GPU is the brake when the swap's wait is a real share of the frame; if the game's own (CPU) time dominates,
-     * less quality would cost the picture and gain nothing. Twice in a row: one heavy scene is not enough. */
-    static int strikes;
-    int slow = per_frame >= 40 && fps < 55 && gpu_ms > 4.0 && gpu_ms * fps / 1000.0 > 0.18;
-    strikes = slow ? strikes + 1 : 0;
-    if (strikes >= 2) {
-        strikes = 0;
+    if (per_frame < 40) return;
+    /* the GPU is the brake when its wait is a real share of the frame; if the game's own (CPU) time dominates, less
+     * quality would cost the picture and gain nothing */
+    double share = gpu_ms * fps / 1000.0;
+    slow_runs = fps < 55 && gpu_ms > 4.0 && share > 0.18 ? slow_runs + 1 : 0;
+    idle_runs = gpu_ms < 2.5 && share < 0.08 ? idle_runs + 1 : 0;
+    if (slow_runs >= 2 && g_level_now + 1 < g_levels) {
+        slow_runs = idle_runs = 0;
+        g_level_cap = g_level_now + 1;
         fprintf(stderr, "[gles] the GPU holds frames back (%.1f ms a frame at %.1f fps): one quality level down\n", gpu_ms, fps);
         quality_set(g_level_now + 1);
+    } else if (idle_runs >= 3 && g_level_now > g_level_cap) {
+        slow_runs = idle_runs = 0;
+        fprintf(stderr, "[gles] the GPU has room (%.1f ms a frame at %.1f fps): one quality level up\n", gpu_ms, fps);
+        quality_set(g_level_now - 1);
     }
 }
 
@@ -308,28 +352,29 @@ void d3d8_backend_init(uint32_t w, uint32_t h)
     glUniform1i(L.tex0, 0);
     glUniform1i(L.tex1, 1);
 
-    /* the internal resolution: the launcher's, or the window's height in multiples of 480 (1080 -> 2, 1440 -> 3) */
-    int ww = 0, wh = 0;
+    /* the internal resolution: the launcher's height (480, 720, 1080, or the screen's own: -1), or automatic: the
+     * screen's own up to 1080, stepping down while the GPU holds frames back */
+    int ww = 0, wh = 0, area[4];
     hotd3_platform_window_size(&ww, &wh);
-    int lo = ww < wh ? ww : wh;
-    GLint max_size = 0, max_samples = 0;
-    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_size);
+    if (ww < wh) { int t = ww; ww = wh, wh = t; }   /* the game is landscape only */
+    hotd3_platform_viewport(ww, wh, g_w, g_h, area);
+    if (area[2] > 0 && area[3] > 0) g_shape = (float)area[2] / area[3];
+    int screen_h = area[3] > 0 ? area[3] : g_h;
+    GLint max_samples = 0;
     glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
-    int top = hotd3_render_scale > 0 ? hotd3_render_scale : (lo + g_h / 2) / g_h;
-    if (top < 1) top = 1;
-    if (top > 4) top = 4;
-    while (top > 1 && (g_w * top > max_size || g_h * top > max_size)) top--;
+    int top = hotd3_render_height > 0 ? hotd3_render_height : hotd3_render_height < 0 ? screen_h
+            : screen_h < 1080 ? screen_h : 1080;
+    if (top < g_h) top = g_h;
     int samples = hotd3_msaa > 0 ? hotd3_msaa : hotd3_msaa < 0 ? 1 : 4;
     if (samples > max_samples) samples = max_samples;
     if (samples < 1) samples = 1;
-    /* the quality levels, best first; adaptive (nothing forced) starts at the best and steps down while the GPU holds
-     * frames back, fixed has only the one asked for */
+    /* the quality levels, best first: each height with the samples asked for, then without; fixed has only the first */
     g_levels = 0;
     quality_add(top, samples);
     if (g_adaptive) {
-        if (samples > 1) quality_add(top, 1);
-        if (top > 1) quality_add(1, samples);
-        quality_add(1, 1);
+        static const int heights[] = {1080, 720, 480};
+        quality_add(top, 1);
+        for (int i = 0; i < 3; i++) if (heights[i] < top) quality_add(heights[i], samples), quality_add(heights[i], 1);
     }
     const char* ext = (const char*)glGetString(GL_EXTENSIONS);
     if (ext && strstr(ext, "GL_EXT_texture_filter_anisotropic")) {
@@ -343,14 +388,23 @@ void d3d8_backend_init(uint32_t w, uint32_t h)
     glGenRenderbuffers(1, &g_depth);
     glGenFramebuffers(1, &g_resolve_fbo);
     glGenRenderbuffers(1, &g_resolve_color);
-    quality_set(0);
+    int start = 0;   /* adaptive: from 720p (or the best below it), climbing if the GPU has room */
+    while (g_adaptive && start + 1 < g_levels && g_level[start].height > 720) start++;
+    quality_set(start);
     glGenVertexArrays(1, &g_vao);
     glBindVertexArray(g_vao);
-    if (ext && strstr(ext, "GL_EXT_buffer_storage"))
+    if (ext && strstr(ext, "GL_EXT_buffer_storage") && hotd3_persistent)
         g_buffer_storage = (buffer_storage_fn)eglGetProcAddress("glBufferStorageEXT");
-    stream_init(&g_vertex_stream, GL_ARRAY_BUFFER, 4u << 20);
-    stream_init(&g_index_stream, GL_ELEMENT_ARRAY_BUFFER, 1u << 20);
-    fprintf(stderr, "[gles] vertex streaming: %s\n", g_buffer_storage ? "persistent mapped ring" : "unsynchronized maps");
+    if (g_buffer_storage) {
+        stream_init(&g_vertex_stream, GL_ARRAY_BUFFER, 4u << 20);
+        stream_init(&g_index_stream, GL_ELEMENT_ARRAY_BUFFER, 1u << 20);
+    } else {
+        g_client_arrays = 1;
+        glBindVertexArray(0);
+        glDeleteVertexArrays(1, &g_vao);
+        g_vao = 0;
+    }
+    fprintf(stderr, "[gles] vertex streaming: %s\n", g_buffer_storage ? "persistent mapped ring" : "client-side arrays");
     fprintf(stderr, "[gles] %s / %s, back buffer %dx%d\n", glGetString(GL_RENDERER), glGetString(GL_VERSION), g_w, g_h);
 }
 
@@ -516,7 +570,9 @@ static void apply_state(const d3d8_state_t* s, int rhw)
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     const uint32_t* vp = s->viewport;
     if (vp[2] && vp[3]) {
-        glViewport((GLint)vp[0] * g_scale, (g_h - (GLint)(vp[1] + vp[3])) * g_scale, (GLsizei)vp[2] * g_scale, (GLsizei)vp[3] * g_scale);
+        GLint r[4];
+        to_fbo((int32_t)vp[0], (int32_t)vp[1], (int32_t)(vp[0] + vp[2]), (int32_t)(vp[1] + vp[3]), r);
+        glViewport(r[0], r[1], r[2], r[3]);
         glDepthRangef(fbits(vp[4]), fbits(vp[5]) > 0 ? fbits(vp[5]) : 1.0f);
         glUniform4f(L.viewport, (float)vp[0], (float)vp[1], (float)vp[2], (float)vp[3]);
     } else {
@@ -536,6 +592,7 @@ static void apply_state(const d3d8_state_t* s, int rhw)
     else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); glFrontFace(rs[22] == 3 ? GL_CW : GL_CCW); }
     /* stencil */
     if (rs[52]) {
+        g_stencil_ever = 1;
         glEnable(GL_STENCIL_TEST);
         glStencilFunc(rs[56] <= 8 ? k_cmp[rs[56]] : GL_ALWAYS, (GLint)rs[57], rs[58]);
         glStencilOp(stencil_op(rs[53]), stencil_op(rs[54]), stencil_op(rs[55]));
@@ -674,8 +731,14 @@ static void stream_next_frame(StreamBuffer* st)
     st->used = 0;
 }
 
+/* Without GL_EXT_buffer_storage: client-side arrays (the default vertex array object), which the driver copies at the
+ * draw on its own fast path; mapping a buffer range per draw instead cost ~3/4 of the frame rate on Adreno. */
 static uintptr_t stream_data(StreamBuffer* st, const void* data, size_t bytes)
 {
+    if (g_client_arrays) {
+        glBindBuffer(st->target, 0);
+        return (uintptr_t)data;
+    }
     size_t aligned = (bytes + 15) & ~(size_t)15;
     int k = st->slot;
     if (aligned > st->capacity[k] - st->used) {
@@ -775,6 +838,11 @@ void d3d8_backend_draw(const d3d8_state_t* s, uint32_t type, uint32_t prims, con
 }
 
 /* one clear area (D3D: top-left origin, right / bottom exclusive) clipped to the viewport, through the scissor */
+/* the buffers this frame cleared whole: the game draws them anew every frame, so at Present their contents can be
+ * dropped (glInvalidateFramebuffer) instead of written back to memory: tiled GPUs (Adreno, Mali, PowerVR) then skip
+ * storing and reloading them, most of their memory traffic at 1080p */
+static GLbitfield g_full_clears, g_discardable, g_discardable_last;
+
 static void clear_area(GLbitfield m, int32_t l, int32_t t, int32_t r, int32_t b, const uint32_t* vp)
 {
     int32_t vx = 0, vy = 0, vw = g_w, vh = g_h;
@@ -784,8 +852,13 @@ static void clear_area(GLbitfield m, int32_t l, int32_t t, int32_t r, int32_t b,
     if (r > vx + vw) r = vx + vw;
     if (b > vy + vh) b = vy + vh;
     if (r <= l || b <= t) return;
-    if (l == 0 && t == 0 && r >= g_w && b >= g_h) glDisable(GL_SCISSOR_TEST);
-    else { glEnable(GL_SCISSOR_TEST); glScissor(l * g_scale, (g_h - b) * g_scale, (r - l) * g_scale, (b - t) * g_scale); }
+    if (l == 0 && t == 0 && r >= g_w && b >= g_h) glDisable(GL_SCISSOR_TEST), g_full_clears |= m;
+    else {
+        GLint box[4];
+        to_fbo(l, t, r, b, box);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(box[0], box[1], box[2], box[3]);
+    }
     glClear(m);
 }
 
@@ -828,6 +901,19 @@ void d3d8_backend_present(void)
         glBlitFramebuffer(0, 0, g_fw, g_fh, 0, 0, g_fw, g_fh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         source = g_resolve_fbo;
     }
+    {   /* what the next frame clears anyway (seen cleared whole two frames running) */
+        g_discardable = g_full_clears & g_discardable_last;
+        g_discardable_last = g_full_clears, g_full_clears = 0;
+        GLenum drop[2];
+        GLsizei n = 0;
+        if ((g_discardable & GL_DEPTH_BUFFER_BIT) && (!g_stencil_ever || (g_discardable & GL_STENCIL_BUFFER_BIT)))
+            drop[n++] = GL_DEPTH_STENCIL_ATTACHMENT;
+        if (g_samples > 1 && (g_discardable & GL_COLOR_BUFFER_BIT)) drop[n++] = GL_COLOR_ATTACHMENT0;
+        if (n) {
+            glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, n, drop);
+        }
+    }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glViewport(0, 0, ww, wh);
@@ -865,8 +951,10 @@ void d3d8_backend_present(void)
         g_dump = 1;
         fprintf(stderr, "[dump] frame %u\n", frames);
     }
-    stream_next_frame(&g_vertex_stream);
-    stream_next_frame(&g_index_stream);
+    if (!g_client_arrays) {
+        stream_next_frame(&g_vertex_stream);
+        stream_next_frame(&g_index_stream);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
 }
 

@@ -17,12 +17,19 @@
         <item>Pantalla completa (estirada)</item>
         <item>4:3 original (con bandas)</item>
     </string-array>
-    <string name="quality">Calidad gráfica</string>
-    <string-array name="qualities">
+    <string name="resolution">Resolución</string>
+    <string-array name="resolutions">
         <item>Automática (recomendada)</item>
-        <item>Máxima</item>
-        <item>Equilibrada</item>
-        <item>Rendimiento</item>
+        <item>Nativa de la pantalla</item>
+        <item>Full HD 1080p</item>
+        <item>HD 720p</item>
+        <item>Original 480p</item>
+    </string-array>
+    <string name="antialias">Antialiasing (bordes suaves)</string>
+    <string-array name="antialiases">
+        <item>MSAA 4×</item>
+        <item>MSAA 2×</item>
+        <item>Desactivado</item>
     </string-array>
     <string name="show_buttons">Botones táctiles en pantalla</string>
     <string name="button_size">Tamaño de los botones: %1$d dp</string>

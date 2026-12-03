@@ -71,6 +71,17 @@ Medido en un Redmi Note 8 (Adreno 610) en partida; todo el dibujo va por OpenGL 
 - Adreno 610 sin S3TC: las texturas DXT se descomprimen en la CPU, solo al cargarlas.
 - Perfilador por muestreo dentro de la app (`--profile 1` en `extra_args`, sin root): `[prof]` en `hotd3.log`.
 
+## 2026-12-03 (3): resoluciones HD / Full HD y otras GPU (MediaTek: Mali, PowerVR)
+
+- **Resolución interna por altura**: 480p, HD 720p, Full HD 1080p o la nativa de la pantalla; el ancho sigue la forma de la imagen en pantalla (estirada: 1560×720 / 2340×1080 en un móvil 19,5:9; 4:3: 960×720 / 1440×1080), así que se dibuja ya al tamaño final. El lanzador tiene **Resolución** (Automática / Nativa / Full HD / HD / 480p) y **Antialiasing** (MSAA 4× / 2× / desactivado).
+- **Automática**: empieza en 720p con el antialiasing elegido; baja un nivel si la GPU frena los frames y sube si le sobra (hasta 1080p); un nivel del que bajó no se vuelve a probar.
+- **Precisión del shader**: colores en `mediump` (16 bits en Adreno, Mali y PowerVR: el doble de rápido; con `highp` en todo, 720p bajaba de ~30 a ~20 fps en el Adreno 610), coordenadas de textura y niebla en `highp` (en 16 bits temblarían en Mali / PowerVR).
+- **GPU por teselas** (Adreno, Mali, PowerVR): al presentar, profundidad / stencil (y el color MSAA ya resuelto) se descartan con `glInvalidateFramebuffer` si el juego los borró enteros, para no escribirlos a memoria.
+- MSAA limitado a lo que la GPU admite por formato (`glGetInternalformativ`); si el back buffer no queda completo, se repite sin MSAA. Sin `GL_EXT_buffer_storage` los vértices van como arrays del cliente (el driver los copia al dibujar): en el Adreno 610, 24–32 fps, igual que el anillo persistente (mapear un rango por dibujo daba 8 fps). `--persistent 0` fuerza ese camino para probarlo.
+- Medido en el Redmi Note 8 (Adreno 610) en partida: HD 720p sin MSAA 25–43 fps; Full HD 2340×1080 14–18 fps (sin MSAA) y ~10 (MSAA 4×); la automática se queda en 720p sin MSAA.
+- **Sin probar todavía en MediaTek** (Dimensity / Helio con Mali o PowerVR): el código evita lo propio de Adreno, pero no hay resultados de esos teléfonos.
+- Requisitos: Android 10+, ARM64 y OpenGL ES 3.0. Los teléfonos con Android de 32 bits (algunos Helio A / P con Android Go) no pueden instalarla: la memoria del juego (4 GB de direcciones) necesita un proceso de 64 bits.
+
 ## Próximos pasos
 
 1. Manchas verdes del vídeo: otra instrucción MMX mal levantada en la compensación de movimiento (`KNOWN_ISSUES.md` 4); probar las funciones de Sofdec con `difftest` de PCRecomp.

@@ -26,13 +26,16 @@ void hotd3_kernel_extra_register(void);
 void hotd3_cursor_register(void);
 
 #define HKLM 0x80000002u
+/* the game's text language (the original launcher's order: 0 English, 1 French, 2 Italian, 3 Spanish); the APK's
+ * launcher sets it before hotd3_main */
+int hotd3_language = 0;
 static const char* const SETTINGS = "Software\\SEGA\\hod3\\Settings";
 
 static void seed_registry(void)
 {
     hle_reg_set_dword(HKLM, SETTINGS, "Played", 1);
     hle_reg_set_string(HKLM, SETTINGS, "Path", "D:");
-    hle_reg_set_dword(HKLM, SETTINGS, "Language", 0);
+    hle_reg_set_dword(HKLM, SETTINGS, "Language", (uint32_t)(hotd3_language >= 0 && hotd3_language < 4 ? hotd3_language : 0));
     /* The game's settings reader uses type 1 for MouseShoot/MouseReload and type 0 for keyboard bindings. */
     hle_reg_set_dword(HKLM, SETTINGS, "CtrlType1p", 1);
     hle_reg_set_dword(HKLM, SETTINGS, "CtrlType2p", 0);

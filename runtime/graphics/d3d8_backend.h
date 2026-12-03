@@ -29,7 +29,10 @@ uint32_t d3d8_backend_texture_new(uint32_t guest_texture, uint32_t w, uint32_t h
 void d3d8_backend_texture_free(uint32_t handle);   /* the game released it (its last reference) */
 void d3d8_backend_texture_upload(uint32_t handle, uint32_t guest_texture, uint32_t level, uint32_t w, uint32_t h,
                                  uint32_t format, const void* data, uint32_t pitch);
-void d3d8_backend_clear(uint32_t flags, uint32_t color, uint32_t z_bits, uint32_t stencil);
+/* Clear(Count, pRects, Flags, Color, Z, Stencil): limited to the viewport (X, Y, Width, Height) and, with rects
+ * (left, top, right, bottom each), to them, as Direct3D does */
+void d3d8_backend_clear(uint32_t flags, uint32_t color, uint32_t z_bits, uint32_t stencil, const uint32_t* viewport,
+                        uint32_t rect_count, const int32_t* rects);
 /* primitive type (D3DPRIMITIVETYPE), primitive count, vertices + stride, first vertex; indices (NULL: none), index
  * size 2 or 4, first index */
 void d3d8_backend_draw(const d3d8_state_t* s, uint32_t type, uint32_t count, const void* vertices, uint32_t stride,

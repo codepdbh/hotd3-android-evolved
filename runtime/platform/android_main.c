@@ -43,11 +43,12 @@ void hotd3_platform_viewport(int ww, int wh, int source_w, int source_h, int are
 #define WM_RBUTTONUP 0x205u
 
 static int g_cursor_x = 320, g_cursor_y = 240;
+static float g_pad_x = 320, g_pad_y = 240;   /* the gamepad's sight, unrounded */
 static SDL_FingerID g_aim_finger;
 static int g_aiming;
 static unsigned g_mouse_sources, g_mouse_sent;
 static Uint64 g_mouse_release_after[2];
-enum { MOUSE_AIM = 1, MOUSE_SECOND_FINGER = 2, MOUSE_RELOAD_BUTTON = 4 };
+enum { MOUSE_AIM = 1, MOUSE_SECOND_FINGER = 2, MOUSE_RELOAD_BUTTON = 4, MOUSE_PAD_SHOOT = 8, MOUSE_PAD_RELOAD = 16 };
 #define BUTTON_MIN_HOLD_MS 100u
 
 void hotd3_platform_cursor(int* x, int* y) { *x = g_cursor_x, *y = g_cursor_y; }
@@ -69,7 +70,7 @@ static void mouse_source(unsigned source, int down)
 {
     if (down) {
         g_mouse_sources |= source;
-        g_mouse_release_after[source != MOUSE_AIM] = SDL_GetTicks() + BUTTON_MIN_HOLD_MS;
+        g_mouse_release_after[!(source & (MOUSE_AIM | MOUSE_PAD_SHOOT))] = SDL_GetTicks() + BUTTON_MIN_HOLD_MS;
     } else {
         g_mouse_sources &= ~source;
     }
@@ -80,7 +81,7 @@ static void mouse_buttons(void)
     Uint64 now = SDL_GetTicks();
     for (int right = 0; right < 2; right++) {
         unsigned bit = 1u << right;
-        unsigned sources = right ? MOUSE_SECOND_FINGER | MOUSE_RELOAD_BUTTON : MOUSE_AIM;
+        unsigned sources = right ? MOUSE_SECOND_FINGER | MOUSE_RELOAD_BUTTON | MOUSE_PAD_RELOAD : MOUSE_AIM | MOUSE_PAD_SHOOT;
         int down = (g_mouse_sources & sources) || now < g_mouse_release_after[right];
         if (down == ((g_mouse_sent & bit) != 0)) continue;
         hle_input_mouse(right ? (down ? WM_RBUTTONDOWN : WM_RBUTTONUP) : (down ? WM_LBUTTONDOWN : WM_LBUTTONUP),
@@ -109,6 +110,7 @@ static void finger(const SDL_TouchFingerEvent* f, int down, int up)
     __atomic_add_fetch(&hotd3_input.mouse_dx, x - g_cursor_x, __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&hotd3_input.mouse_dy, y - g_cursor_y, __ATOMIC_ACQ_REL);
     g_cursor_x = x, g_cursor_y = y;
+    g_pad_x = (float)x, g_pad_y = (float)y;
     hle_input_mouse(WM_MOUSEMOVE, x, y);
     if (down) mouse_source(MOUSE_AIM, 1);
     if (up) { mouse_source(MOUSE_AIM, 0); g_aiming = 0; }
@@ -157,6 +159,73 @@ static void buttons(void)
     }
 }
 
+/* A gamepad: the left stick moves the sight (faster the further it leans), A or the right trigger shoots, B, X or the
+ * left trigger reloads, START is START and Back / Select pauses. It shares the mouse's buttons with the touch screen. */
+#define PAD_DEAD_ZONE 7000
+#define PAD_SPEED 900.0f   /* pixels of the 640 x 480 picture per second at full lean */
+static SDL_Gamepad* g_pad;
+static Uint64 g_pad_last;
+static int g_pad_trigger[2];
+
+static void pad_open(SDL_JoystickID id)
+{
+    if (g_pad) return;
+    g_pad = SDL_OpenGamepad(id);
+    if (g_pad) fprintf(stderr, "[hotd3] gamepad: %s\n", SDL_GetGamepadName(g_pad));
+}
+
+static void pad_button(int button, int down)
+{
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: mouse_source(MOUSE_PAD_SHOOT, down); break;
+    case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_WEST: case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+        mouse_source(MOUSE_PAD_RELOAD, down); break;
+    case SDL_GAMEPAD_BUTTON_START: Java_com_codepdbh_hotd3evolved_GameActivity_nativeButton(NULL, NULL, 1, (jboolean)down); break;
+    case SDL_GAMEPAD_BUTTON_BACK: Java_com_codepdbh_hotd3evolved_GameActivity_nativeButton(NULL, NULL, 2, (jboolean)down); break;
+    default: break;
+    }
+}
+
+static void pad_axis(int axis, int value)
+{
+    int which = axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER ? 0 : axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? 1 : -1;
+    if (which < 0) return;
+    int down = value > 16000;
+    if (down == g_pad_trigger[which]) return;
+    g_pad_trigger[which] = down;
+    mouse_source(which ? MOUSE_PAD_RELOAD : MOUSE_PAD_SHOOT, down);
+}
+
+static float pad_lean(Sint16 v)
+{
+    int a = v < 0 ? -v : v;
+    if (a < PAD_DEAD_ZONE) return 0;
+    float t = (float)(a - PAD_DEAD_ZONE) / (32767.0f - PAD_DEAD_ZONE);
+    t = t > 1 ? 1 : t * t;   /* fine aim near the centre */
+    return v < 0 ? -t : t;
+}
+
+static void pad_aim(void)
+{
+    Uint64 now = SDL_GetTicks();
+    float dt = g_pad_last ? (float)(now - g_pad_last) / 1000.0f : 0;
+    g_pad_last = now;
+    if (!g_pad || dt <= 0 || dt > 0.25f) return;
+    float lx = pad_lean(SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_LEFTX));
+    float ly = pad_lean(SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_LEFTY));
+    if (lx == 0 && ly == 0) return;
+    if (g_aiming) return;   /* a finger on the screen has the sight */
+    g_pad_x += lx * PAD_SPEED * dt, g_pad_y += ly * PAD_SPEED * dt;
+    g_pad_x = g_pad_x < 0 ? 0 : g_pad_x > 639 ? 639 : g_pad_x;
+    g_pad_y = g_pad_y < 0 ? 0 : g_pad_y > 479 ? 479 : g_pad_y;
+    int x = (int)g_pad_x, y = (int)g_pad_y;
+    if (x == g_cursor_x && y == g_cursor_y) return;
+    __atomic_add_fetch(&hotd3_input.mouse_dx, x - g_cursor_x, __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&hotd3_input.mouse_dy, y - g_cursor_y, __ATOMIC_ACQ_REL);
+    g_cursor_x = x, g_cursor_y = y;
+    hle_input_mouse(WM_MOUSEMOVE, x, y);
+}
+
 static void pump(void)
 {
     if (SDL_GetCurrentThreadID() != g_sdl_thread) return;
@@ -170,9 +239,24 @@ static void pump(void)
         case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
             if (e.key.key == SDLK_AC_BACK || e.key.key == SDLK_ESCAPE) key(0x1B, 0x01, e.type == SDL_EVENT_KEY_DOWN);
             break;
+        case SDL_EVENT_GAMEPAD_ADDED: pad_open(e.gdevice.which); break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            if (g_pad && SDL_GetGamepadID(g_pad) == e.gdevice.which) {
+                SDL_CloseGamepad(g_pad), g_pad = NULL;
+                mouse_source(MOUSE_PAD_SHOOT, 0), mouse_source(MOUSE_PAD_RELOAD, 0);
+                g_pad_trigger[0] = g_pad_trigger[1] = 0;
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            if (g_pad && SDL_GetGamepadID(g_pad) == e.gbutton.which) pad_button(e.gbutton.button, e.gbutton.down);
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            if (g_pad && SDL_GetGamepadID(g_pad) == e.gaxis.which) pad_axis(e.gaxis.axis, e.gaxis.value);
+            break;
         default: break;
         }
     }
+    pad_aim();
     buttons();
     mouse_buttons();
 }
@@ -212,9 +296,16 @@ static void start_audio(void)
     fprintf(stderr, "[hotd3] audio: %d Hz stereo\n", AUDIO_RATE);
 }
 
+extern int hotd3_language;
+
 int main(int argc, char** argv)
 {
-    (void)argc, (void)argv;
+    /* the launcher's choices (LauncherActivity -> GameActivity.getArguments): --aspect 4:3|stretch, --language 0-3 */
+    const char* aspect = getenv("HOTD3_ASPECT");
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--aspect")) aspect = argv[i + 1];
+        else if (!strcmp(argv[i], "--language")) hotd3_language = atoi(argv[i + 1]);
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "[hotd3] SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -234,7 +325,6 @@ int main(int argc, char** argv)
     SDL_GL_SetSwapInterval(1);
     const char* ext = SDL_GetAndroidExternalStoragePath();
     const char* in = SDL_GetAndroidInternalStoragePath();
-    const char* aspect = getenv("HOTD3_ASPECT");
     g_keep_aspect = aspect && !strcmp(aspect, "4:3");
     char game[1024], writable[1024], probe[1100];
     /* the game folder: the app's private storage first (where the import puts it, and run-as can), then its
@@ -246,7 +336,11 @@ int main(int argc, char** argv)
     char log[1024];   /* stderr (the runtime's and the game's log) to a file adb can pull */
     snprintf(log, sizeof log, "%s/hotd3.log", ext ? ext : ".");
     if (freopen(log, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
-    fprintf(stderr, "[hotd3] game files %s, writable %s\n", game, writable);
+    char dump[1024];   /* adb shell touch <this> writes the next frame's draws to the log (d3d8_backend_gles.c) */
+    snprintf(dump, sizeof dump, "%s/dump", ext ? ext : ".");
+    setenv("HOTD3_DUMP", dump, 0);
+    fprintf(stderr, "[hotd3] game files %s, writable %s, aspect %s, language %d\n", game, writable,
+            g_keep_aspect ? "4:3" : "stretch", hotd3_language);
     start_audio();
     hle_set_pump_hook(pump);
     return hotd3_main(game, writable);

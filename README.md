@@ -2,7 +2,7 @@
 
 Port en desarrollo de **The House of the Dead III (PC, 2005)** a Android ARM64 por **recompilación estática** del ejecutable original con [PCRecomp](https://github.com/sp00nznet/pcrecomp): sin Wine, sin Box64, sin emulación de Windows.
 
-**Estado: nivel 2 de 12.** El ejecutable se recompila a C y compila; la build de referencia en PC arranca pero se detiene antes del primer frame. No hay APK todavía. Ver [docs/DEVELOPMENT_STATUS.md](docs/DEVELOPMENT_STATUS.md) y [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
+**Estado:** la APK (ARM64) corre el juego recompilado en un Galaxy S25 Ultra y se juega con el táctil: vídeos, menús en 3D, el capítulo 0 con zombis, disparos y HUD. Falta comprobar el sonido de oído, las manchas verdes de los vídeos y probar el resto de capítulos. Ver [docs/DEVELOPMENT_STATUS.md](docs/DEVELOPMENT_STATUS.md) y [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 
 ## Qué hay aquí
 

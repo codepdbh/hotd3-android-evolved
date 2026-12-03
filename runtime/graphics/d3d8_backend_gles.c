@@ -45,6 +45,11 @@ static void* scratch(size_t n)
     return g_scratch;
 }
 
+/* a frame's draws to the log, on request: the file named by HOTD3_DUMP appears (adb shell touch), the next frame is
+ * written out and the file removed */
+static int g_dump;
+#include <unistd.h>
+
 /* --- the program ---------------------------------------------------------------------------------------------- */
 static const char* VS =
     "#version 300 es\n"
@@ -234,7 +239,7 @@ void d3d8_backend_init(uint32_t w, uint32_t h)
  * the latest unlocked pixels for each level until that thread can upload them. */
 typedef struct Texture {
     GLuint image;
-    uint32_t width, height, levels;
+    uint32_t width, height, levels, format, uploaded;
     struct Texture* retired_next;
     uint8_t* pending[];
 } Texture;
@@ -272,6 +277,10 @@ static GLuint texture_for_draw(uint32_t handle)
 {
     Texture* t = texture_at(handle);
     if (!t) return 0;
+    if (!t->uploaded && !t->pending[0]) {
+        static int said;
+        if (said++ < 12) fprintf(stderr, "[gles] texture %u (%ux%u, format %u) drawn before any upload\n", handle, t->width, t->height, t->format);
+    }
     texture_bind(t);
     for (uint32_t level = 0; level < t->levels; level++) {
         if (!t->pending[level]) continue;
@@ -284,7 +293,7 @@ static GLuint texture_for_draw(uint32_t handle)
 
 uint32_t d3d8_backend_texture_new(uint32_t guest, uint32_t w, uint32_t h, uint32_t levels, uint32_t format)
 {
-    (void)guest, (void)format;
+    (void)guest;
     if (g_free_texture == g_texture_capacity) {
         size_t capacity = g_texture_capacity ? g_texture_capacity * 2 : 256;
         Texture** textures = realloc(g_textures, capacity * sizeof(*textures));
@@ -298,6 +307,7 @@ uint32_t d3d8_backend_texture_new(uint32_t guest, uint32_t w, uint32_t h, uint32
     t->width = w;
     t->height = h;
     t->levels = levels;
+    t->format = format;
     size_t slot = g_free_texture;
     g_textures[slot] = t;
     while (g_free_texture < g_texture_capacity && g_textures[g_free_texture]) g_free_texture++;
@@ -334,11 +344,16 @@ void d3d8_backend_texture_upload(uint32_t handle, uint32_t guest, uint32_t level
     uint8_t* rgba = deferred ? malloc(size) : scratch(size);
     if (!rgba) return;
     if (!tex_decode_rgba8(format, data, pitch, w, h, rgba)) {
+        static uint32_t said[8];
+        int known = 0;
+        for (int i = 0; i < 8; i++) if (said[i] == format + 1) known = 1;
+        for (int i = 0; i < 8 && !known; i++) if (!said[i]) { said[i] = format + 1; fprintf(stderr, "[gles] no decoder for texture format %u (%ux%u)\n", format, w, h); break; }
         if (deferred) free(rgba);
         return;
     }
     free(t->pending[level]);
     t->pending[level] = NULL;
+    if (level == 0) t->uploaded = 1;
     if (deferred) {
         static int reported;
         if (!reported) {
@@ -562,6 +577,23 @@ void d3d8_backend_draw(const d3d8_state_t* s, uint32_t type, uint32_t prims, con
     if (o_tex) { glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, (GLsizei)stride, (void*)(vertex_offset + o_tex)); glEnableVertexAttribArray(4); }
     else { glDisableVertexAttribArray(4); glVertexAttrib2f(4, 0, 0); }
 
+    if (g_dump) {
+        const uint32_t* rs = s->render_state;
+        const float* v0 = (const float*)vbase;
+        uint32_t tex = s->textures[0], th = tex ? guest_texture_handle(tex) : 0;
+        Texture* t = texture_at(th);
+        fprintf(stderr, "[dump] draw type %u n %u fvf %X stride %u%s tex %u %ux%u f%u | z %u/%u w%u blend %u %u,%u at %u/%u ref %u cull %u st %u | "
+                "op0 %u(%X,%X) a %u(%X,%X) op1 %u fog %u/%u | vp %u,%u %ux%u | v0 %.1f %.1f %.4f %.4f",
+                type, n, fvf, stride, indices ? " idx" : "", th, t ? t->width : 0, t ? t->height : 0, t ? t->format : 0,
+                rs[7], rs[23], rs[14], rs[27], rs[19], rs[20], rs[15], rs[25], rs[24] & 255, rs[22], rs[52],
+                s->stage_state[1], s->stage_state[2], s->stage_state[3], s->stage_state[4], s->stage_state[5], s->stage_state[6],
+                s->stage_state[33], rs[28], rs[35], s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3],
+                v0[0], v0[1], v0[2], rhw ? v0[3] : 1.0f);
+        if (o_diffuse) fprintf(stderr, " c %08X", *(const uint32_t*)(vbase + o_diffuse));
+        if (o_tex) fprintf(stderr, " uv %.3f %.3f", *(const float*)(vbase + o_tex), *(const float*)(vbase + o_tex + 4));
+        if (nv > 2) { const float* v2 = (const float*)(vbase + 2 * stride); fprintf(stderr, " v2 %.1f %.1f %.4f", v2[0], v2[1], v2[2]); }
+        fputc(10, stderr);
+    }
     glUseProgram(g_prog);
     glUniform1i(L.has_normal, o_normal ? 1 : 0);
     glUniform1i(L.has_diffuse, o_diffuse ? 1 : 0);
@@ -571,16 +603,37 @@ void d3d8_backend_draw(const d3d8_state_t* s, uint32_t type, uint32_t prims, con
     else glDrawArrays(k_prim[type], 0, (GLsizei)n);
 }
 
-void d3d8_backend_clear(uint32_t flags, uint32_t color, uint32_t z_bits, uint32_t stencil)
+/* one clear area (D3D: top-left origin, right / bottom exclusive) clipped to the viewport, through the scissor */
+static void clear_area(GLbitfield m, int32_t l, int32_t t, int32_t r, int32_t b, const uint32_t* vp)
+{
+    int32_t vx = 0, vy = 0, vw = g_w, vh = g_h;
+    if (vp && vp[2] && vp[3]) vx = (int32_t)vp[0], vy = (int32_t)vp[1], vw = (int32_t)vp[2], vh = (int32_t)vp[3];
+    if (l < vx) l = vx;
+    if (t < vy) t = vy;
+    if (r > vx + vw) r = vx + vw;
+    if (b > vy + vh) b = vy + vh;
+    if (r <= l || b <= t) return;
+    if (l == 0 && t == 0 && r >= g_w && b >= g_h) glDisable(GL_SCISSOR_TEST);
+    else { glEnable(GL_SCISSOR_TEST); glScissor(l, g_h - b, r - l, b - t); }
+    glClear(m);
+}
+
+void d3d8_backend_clear(uint32_t flags, uint32_t color, uint32_t z_bits, uint32_t stencil, const uint32_t* viewport,
+                        uint32_t rect_count, const int32_t* rects)
 {
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-    glViewport(0, 0, g_w, g_h);
     GLbitfield m = 0;
     if (flags & 1) { float c[4]; color4(color, c); glClearColor(c[0], c[1], c[2], c[3]); glColorMask(1, 1, 1, 1); m |= GL_COLOR_BUFFER_BIT; }
     if (flags & 2) { glClearDepthf(fbits(z_bits)); glDepthMask(GL_TRUE); m |= GL_DEPTH_BUFFER_BIT; }
     if (flags & 4) { glClearStencil((GLint)stencil); glStencilMask(0xFF); m |= GL_STENCIL_BUFFER_BIT; }
+    if (g_dump) fprintf(stderr, "[dump] clear flags %u color %08X rects %u viewport %u,%u %ux%u\n", flags, color, rect_count,
+                        viewport ? viewport[0] : 0, viewport ? viewport[1] : 0, viewport ? viewport[2] : 0, viewport ? viewport[3] : 0);
+    if (m) {
+        if (!rects || !rect_count) clear_area(m, 0, 0, g_w, g_h, viewport);
+        else for (uint32_t i = 0; i < rect_count && i < 256; i++)
+            clear_area(m, rects[i * 4], rects[i * 4 + 1], rects[i * 4 + 2], rects[i * 4 + 3], viewport);
+    }
     glDisable(GL_SCISSOR_TEST);
-    if (m) glClear(m);
 }
 
 /* the frame: the back buffer scaled into the window (4:3 with bars, or stretched), then the platform's swap */
@@ -605,6 +658,14 @@ void d3d8_backend_present(void)
     glClear(GL_COLOR_BUFFER_BIT);
     glBlitFramebuffer(0, 0, g_w, g_h, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
     hotd3_platform_swap();
+    static unsigned frames;
+    const char* trigger = getenv("HOTD3_DUMP");
+    if (g_dump) { g_dump = 0; fprintf(stderr, "[dump] end of frame\n"); }
+    else if (trigger && ++frames % 30 == 0 && access(trigger, F_OK) == 0) {
+        unlink(trigger);
+        g_dump = 1;
+        fprintf(stderr, "[dump] frame %u\n", frames);
+    }
     g_vertex_stream.used = g_index_stream.used = 0;
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
 }

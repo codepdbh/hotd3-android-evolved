@@ -169,13 +169,19 @@ static void fill_caps(uint32_t c, uint32_t type)
     MEM32(c + 3 * 4) = 0x000A0000;
     MEM32(c + 5 * 4) = 0x8000000F;                  /* PresentationIntervals: immediate + 1..4 */
     MEM32(c + 7 * 4) = 0x001BFEF0;                  /* DevCaps: HW T&L, draw primitives 2, tl vertex in vid mem ... */
-    MEM32(c + 8 * 4) = 0x000FFFFE;                  /* PrimitiveMiscCaps */
-    MEM32(c + 9 * 4) = 0x0FFFFFFF;                  /* RasterCaps */
+    MEM32(c + 8 * 4) = 0x00000EF2;                  /* PrimitiveMiscCaps: mask Z, cull none / CW / CCW, colour write
+                                                     * enable, clip TL vertices, TSS arg temp, blend op (no
+                                                     * NULLREFERENCE) */
+    MEM32(c + 9 * 4) = 0x00736191;                  /* RasterCaps: dither, Z test, vertex / table / range / W / Z fog,
+                                                     * LOD bias, Z bias, anisotropy, colour perspective (not
+                                                     * Z-bufferless HSR, W buffer or edge antialiasing) */
     MEM32(c + 10 * 4) = 0xFF;                       /* ZCmpCaps */
     MEM32(c + 11 * 4) = 0x1FFF, MEM32(c + 12 * 4) = 0x1FFF;   /* Src / Dest blend */
     MEM32(c + 13 * 4) = 0xFF;                       /* AlphaCmpCaps */
     MEM32(c + 14 * 4) = 0x0001FFFF;                 /* ShadeCaps */
-    MEM32(c + 15 * 4) = 0x0001FFFF;                 /* TextureCaps */
+    MEM32(c + 15 * 4) = 0x0001EC07;                 /* TextureCaps: perspective, POW2, alpha, projected, cube, volume,
+                                                     * mipmaps. Never SQUAREONLY (0x20): with it the game tiles its 2D
+                                                     * pictures in squares and leaves gaps (title logo, menus) */
     MEM32(c + 16 * 4) = 0x07030700, MEM32(c + 17 * 4) = 0x07030700, MEM32(c + 18 * 4) = 0x07030700;
     MEM32(c + 19 * 4) = 0x3F, MEM32(c + 20 * 4) = 0x3F, MEM32(c + 21 * 4) = 0xFF;
     MEM32(c + 22 * 4) = 4096, MEM32(c + 23 * 4) = 4096, MEM32(c + 24 * 4) = 512;
@@ -493,7 +499,9 @@ static void dv_EndScene(void) { RET(D3D_OK, 1); }
 static void dv_Clear(void)
 {
     d3d8_stats.clears++;
-    d3d8_backend_clear(A32(3), A32(4), hle_a32(5), A32(6));
+    uint32_t count = A32(1), rects = A32(2);
+    d3d8_backend_clear(A32(3), A32(4), hle_a32(5), A32(6), g_viewport, rects ? count : 0,
+                       rects && count ? (const int32_t*)hle_ptr(rects) : NULL);
     RET(D3D_OK, 7);
 }
 static void dv_SetTransform(void) { uint32_t s = A32(1), m = A32(2); if (s < 512 && m) memcpy(g_xf[s], hle_ptr(m), 64); RET(D3D_OK, 3); }

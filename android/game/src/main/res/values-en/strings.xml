@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="play">Play</string>
+    <string name="play_needs_files">Import the game files to play</string>
+    <string name="files">Game files</string>
+    <string name="files_ready">Game installed</string>
+    <string name="files_missing">The game files are missing</string>
+    <string name="import_game">Import the game folder</string>
+    <string name="files_help">Choose the folder of your PC copy of the game (the one with exe/hod3pc.exe, fs, fs2, media and mvi). It is copied into the app\'s private storage (about 450 MB). The app includes none of the game\'s files.</string>
+    <string name="settings">Settings</string>
+    <string name="ui_language">Launcher language</string>
+    <string name="game_language">Game language</string>
+    <string name="aspect">Picture</string>
+    <string-array name="aspects">
+        <item>Full screen (stretched)</item>
+        <item>Original 4:3 (with bars)</item>
+    </string-array>
+    <string name="show_buttons">On-screen touch buttons</string>
+    <string name="button_size">Button size: %1$d dp</string>
+    <string name="button_alpha">Button opacity: %1$d %%</string>
+    <string name="controls">Controls</string>
+    <string name="controls_help">Touch the screen to aim and shoot. A second finger or the R button reloads. START starts, continues and accepts in menus; II pauses; Back pauses too.\nGamepad: left stick aims, A or right trigger shoots, B, X or left trigger reloads, START and Select.</string>
+    <string name="diagnostics">Diagnostics</string>
+    <string name="about">About</string>
+    <string name="exit">Exit</string>
+    <string name="copy">Copy</string>
+    <string name="save">Save</string>
+    <string name="copied_report">Diagnostics copied</string>
+    <string name="saved_report">Saved to %1$s</string>
+    <string name="last_error">Last error: %1$s</string>
+    <string name="about_text">Version %1$s\n\nStatic recompilation of the PC executable (hod3pc.exe) to native ARM64, with Direct3D 8, DirectInput 8 and DirectSound 8 reimplemented on OpenGL ES 3 and SDL3. No emulation, no Wine.\n\nFan project, not affiliated with SEGA. You need your own copy of the game.</string>
+    <string name="no_picker">This device has no file picker</string>
+    <string name="importing">Looking for the files…</string>
+    <string name="copied">%1$d files copied</string>
+    <string name="import_done">Game imported: %1$d files</string>
+    <string name="import_cancelled">Import cancelled</string>
+    <string name="import_failed">Could not import</string>
+    <string name="import_error">Error reading or writing the files</string>
+    <string name="retry">Choose another folder</string>
+    <string name="import_no_exe">hod3pc.exe was not found in that folder or in its direct subfolders.</string>
+    <string name="import_wrong_exe">This hod3pc.exe is not the build this app recompiles (European release, No-CD executable, SHA-256 31d11e6e…314b869b). Another build of the program does not match the app\'s code.</string>
+    <string name="import_missing">%1$s is missing</string>
+    <string name="import_unreadable">Cannot read %1$s</string>
+    <string name="import_unreadable_folder">Cannot read that folder</string>
+    <string name="import_invalid_name">A file has an invalid name</string>
+    <string name="import_too_large">%1$s is too large</string>
+    <string name="import_no_space">Not enough space: %1$d MB needed, %2$d MB free</string>
+    <string name="pause">Pause</string>
+    <string name="reload">Reload</string>
+</resources>

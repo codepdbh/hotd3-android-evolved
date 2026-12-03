@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HOTD III Evolved</string>
+    <string name="title">The House of the Dead III</string>
+    <string name="play">Jugar</string>
+    <string name="play_needs_files">Importa los archivos del juego para jugar</string>
+    <string name="files">Archivos del juego</string>
+    <string name="files_ready">Juego instalado</string>
+    <string name="files_missing">Faltan los archivos del juego</string>
+    <string name="import_game">Importar carpeta del juego</string>
+    <string name="files_help">Elige la carpeta de tu copia del juego para PC (la que tiene exe/hod3pc.exe, fs, fs2, media y mvi). Se copia a la memoria privada de la app (unos 450 MB). La app no incluye ningún archivo del juego.</string>
+    <string name="settings">Ajustes</string>
+    <string name="ui_language">Idioma del lanzador</string>
+    <string name="game_language">Idioma del juego</string>
+    <string name="aspect">Imagen</string>
+    <string-array name="aspects">
+        <item>Pantalla completa (estirada)</item>
+        <item>4:3 original (con bandas)</item>
+    </string-array>
+    <string name="show_buttons">Botones táctiles en pantalla</string>
+    <string name="button_size">Tamaño de los botones: %1$d dp</string>
+    <string name="button_alpha">Opacidad de los botones: %1$d %%</string>
+    <string name="controls">Controles</string>
+    <string name="controls_help">Toca la pantalla para apuntar y disparar. Un segundo dedo o el botón R recarga. START empieza, continúa y acepta en los menús; II pausa; Atrás también pausa.\nMando: stick izquierdo apunta, A o gatillo derecho dispara, B, X o gatillo izquierdo recarga, START y Select.</string>
+    <string name="diagnostics">Diagnóstico</string>
+    <string name="about">Acerca de</string>
+    <string name="exit">Salir</string>
+    <string name="copy">Copiar</string>
+    <string name="save">Guardar</string>
+    <string name="copied_report">Diagnóstico copiado</string>
+    <string name="saved_report">Guardado en %1$s</string>
+    <string name="last_error">Último error: %1$s</string>
+    <string name="about_text">Versión %1$s\n\nRecompilación estática del ejecutable de PC (hod3pc.exe) a ARM64 nativo, con Direct3D 8, DirectInput 8 y DirectSound 8 reimplementados sobre OpenGL ES 3 y SDL3. Sin emulación ni Wine.\n\nProyecto de fans sin relación con SEGA. Necesitas tu propia copia del juego.</string>
+    <string name="no_picker">No hay un selector de archivos en este dispositivo</string>
+    <string name="importing">Buscando archivos…</string>
+    <string name="copied">%1$d archivos copiados</string>
+    <string name="import_done">Juego importado: %1$d archivos</string>
+    <string name="import_cancelled">Importación cancelada</string>
+    <string name="import_failed">No se pudo importar</string>
+    <string name="import_error">Error al leer o escribir los archivos</string>
+    <string name="retry">Elegir otra carpeta</string>
+    <string name="import_no_exe">No se encontró hod3pc.exe en esa carpeta ni en sus subcarpetas directas.</string>
+    <string name="import_wrong_exe">Este hod3pc.exe no es la versión que esta app recompila (versión europea, ejecutable sin CD, SHA-256 31d11e6e…314b869b). Otra versión del programa no coincide con el código de la app.</string>
+    <string name="import_missing">Falta %1$s</string>
+    <string name="import_unreadable">No se puede leer %1$s</string>
+    <string name="import_unreadable_folder">No se puede leer esa carpeta</string>
+    <string name="import_invalid_name">Un archivo tiene un nombre no válido</string>
+    <string name="import_too_large">%1$s es demasiado grande</string>
+    <string name="import_no_space">No hay espacio: hacen falta %1$d MB y hay %2$d MB libres</string>
+    <string name="pause">Pausa</string>
+    <string name="reload">Recargar</string>
+</resources>

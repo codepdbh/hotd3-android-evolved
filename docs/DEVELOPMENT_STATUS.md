@@ -1,6 +1,6 @@
 # Estado del desarrollo
 
-## Niveles demostrados: 1, 2, 3 y 6 en escritorio; **4 en Android**: el juego recompilado corre en ARM64 en un Samsung Galaxy S25 Ultra (sin imagen todavía)
+## Niveles demostrados: 1, 2, 3 y 6 en escritorio; **4 y 6 en Android**: la APK corre el juego recompilado en un Samsung Galaxy S25 Ultra con imagen, y se juega con el táctil (capítulo 0, disparos y aciertos)
 
 | Nivel | Estado | Evidencia |
 |---|---|---|
@@ -9,7 +9,8 @@
 | 3. Runtime funcional en escritorio | **hecho** (build de referencia, Windows) | dispositivo Direct3D 8 HAL, carga los 20 AFS, los 7 vídeos y los zip, bucle principal a ~30 fps, sus tareas con setjmp/longjmp |
 | 6. Frames originales | **hecho en escritorio** | aviso de epilepsia, vídeo de introducción (con manchas verdes, KNOWN_ISSUES 4), attract con "NOW LOADING" / "PRESS START BUTTON", y la demo de instrucciones en 3D: escenario, zombis animados, escopeta y HUD (~33 fps, 180 s sin fallos) |
 | 4. Compilación nativa ARM64 | **hecho** | el C generado, el núcleo win32hle de PCRecomp y el runtime del port compilan con el NDK 28.2 (clang, aarch64) y enlazan en un ejecutable de 14,9 MB; en el S25 Ultra (adb, sin ventana) corre 7 050 frames en 150 s pasando por la intro, el attract y la demo 3D, con los mismos contadores de dibujo que el build de Windows (DIP 11 850 y DIPUP 88 050 cada 150 frames) |
-| 5, 7–12 | sin empezar | |
+| 6 en Android | **hecho** | APK con SDL3 y Direct3D 8 sobre OpenGL ES 3 (Adreno 830): aviso, vídeo de introducción, título y menú en 3D, carga del capítulo 0, su escena y el juego: zombis, disparo con el táctil, impactos, HUD (2026-12-03) |
+| 5, 7–12 | sin empezar o sin comprobar | el sonido se mezcla y se envía a AAudio pero no se ha comprobado de oído (el teléfono estaba en silencio) |
 
 ## 2026-12-01
 
@@ -43,6 +44,14 @@ Hecho:
 - `runtime/core`: host (`host_android.c`: unidades D: juego y C: escritura, registro en memoria), marcos de excepción y setjmp / longjmp (`eh_hle.c`), diagnóstico.
 - Arreglos en win32hle (`patches/pcrecomp-hotd3.patch`): `PulseEvent` despierta a quien espera (antes solo reseteaba: el bucle principal del juego se quedaba esperando su temporizador de frame), `SuspendThread` real cuando un hilo se suspende a sí mismo (los hilos de CRI), pila del invitado devuelta al acabar cada hilo (cada evento de `timeSetEvent` es un hilo: ~900 en un minuto agotaban 3,5 GB), y el motivo de una reserva fallida en el log.
 - Selección de dispositivo del juego (`sub 0x4B3430`): en ventana exige `D3DCAPS2_CANRENDERWINDOWED`.
+
+## 2026-12-03: jugable en Android
+
+- Lanzador Android Evolved (`LauncherActivity`): importa la carpeta del juego del jugador por SAF (copia a la memoria privada, comprueba el SHA-256 de `hod3pc.exe`), idioma del lanzador y del juego, imagen estirada o 4:3, botones táctiles (tamaño, opacidad), diagnóstico para copiar o guardar. El juego va en su propio proceso (`:game`).
+- Mando (SDL3): stick izquierdo apunta, A / gatillo derecho dispara, B / X / gatillo izquierdo recarga, START, Select pausa. Sin probar con un mando real.
+- **Huecos en las imágenes 2D** (logo, fondo y textos del menú en negro): `TextureCaps` anunciaba `D3DPTEXTURECAPS_SQUAREONLY`; con texturas solo cuadradas el juego trocea sus imágenes de 640 de ancho en 512 + 128 y crea texturas de 256 para el trozo de 512, dejando el resto sin dibujar. Caps realistas (sin SQUAREONLY, sin NULLREFERENCE ni Z-bufferless HSR).
+- `Clear` respeta el viewport y sus rectángulos (antes borraba siempre toda la pantalla).
+- Volcado de un frame bajo demanda: `adb shell touch /sdcard/Android/data/com.codepdbh.hotd3evolved/files/dump` escribe en `hotd3.log` cada dibujo del frame siguiente (estado, textura, primeros vértices).
 
 ## Próximos pasos
 

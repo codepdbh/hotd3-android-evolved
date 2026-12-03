@@ -10,7 +10,8 @@ uint32_t d3d8_backend_texture_new(uint32_t t, uint32_t w, uint32_t h, uint32_t l
 void d3d8_backend_texture_upload(uint32_t handle, uint32_t t, uint32_t level, uint32_t w, uint32_t h, uint32_t f, const void* d,
                                  uint32_t p) { (void)handle, (void)t, (void)level, (void)w, (void)h, (void)f, (void)d, (void)p; }
 void d3d8_backend_texture_free(uint32_t handle) { (void)handle; }
-void d3d8_backend_clear(uint32_t f, uint32_t c, uint32_t z, uint32_t s) { (void)f, (void)c, (void)z, (void)s; }
+void d3d8_backend_clear(uint32_t f, uint32_t c, uint32_t z, uint32_t s, const uint32_t* v, uint32_t n, const int32_t* r)
+{ (void)f, (void)c, (void)z, (void)s, (void)v, (void)n, (void)r; }
 void d3d8_backend_draw(const d3d8_state_t* s, uint32_t type, uint32_t count, const void* v, uint32_t stride, uint32_t base,
                        const void* idx, uint32_t isz, uint32_t first) { (void)s, (void)type, (void)count, (void)v, (void)stride, (void)base, (void)idx, (void)isz, (void)first; }
 

@@ -30,12 +30,19 @@ public final class GameActivity extends SDLActivity {
     static final String EXTRA_BUTTON_SIZE = "button_size";    // dp, default 60
     static final String EXTRA_BUTTON_ALPHA = "button_alpha";  // percent, default 70
     static final String EXTRA_SHOW_BUTTONS = "show_buttons";
+    static final String EXTRA_ARGS = "args";                  // the native main's arguments (LauncherActivity)
 
     private static native void nativeButton(int which, boolean down);
 
     @Override
     protected String[] getLibraries() {
         return new String[] {"SDL3", "main"};
+    }
+
+    @Override
+    protected String[] getArguments() {
+        String[] args = getIntent().getStringArrayExtra(EXTRA_ARGS);
+        return args != null ? args : new String[0];
     }
 
     @Override
@@ -53,8 +60,8 @@ public final class GameActivity extends SDLActivity {
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setAlpha(getIntent().getIntExtra(EXTRA_BUTTON_ALPHA, 70) / 100f);
-        addButton(column, "II", "Pausa", 2, size, 18);
-        addButton(column, "R", "Recargar", 0, size, 18);
+        addButton(column, "II", getString(R.string.pause), 2, size, 18);
+        addButton(column, "R", getString(R.string.reload), 0, size, 18);
         addButton(column, "START", "Start", 1, size, 12);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.RIGHT | Gravity.CENTER_VERTICAL);

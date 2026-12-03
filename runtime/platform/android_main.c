@@ -10,6 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <dirent.h>
+#include <signal.h>
+#include <dlfcn.h>
+#include <unistd.h>
 #include "hotd3_input.h"
 
 static int g_profile;   /* --profile 1: sample_profiler.c */
@@ -344,8 +349,111 @@ int hotd3_cap_catch_up = 1;   /* host_lite.c, kernel32_ext.c: experiments */
 int hotd3_persistent = 1;    /* 0: stream vertices without GL_EXT_buffer_storage (as on drivers without it) */
 int hotd3_adaptive = 1;      /* quality steps down by itself unless --height fixes it */
 
+static const char* g_gl_driver;   /* --gl-driver <folder>: a custom OpenGL ES driver (LauncherActivity installs it) */
+
+/* A custom driver: every .so in its folder loaded (RTLD_GLOBAL, in whatever order their dependencies allow, since
+ * the app's linker namespace does not search that folder), then SDL told which are its EGL and GLES libraries.
+ * 0 when it can't be used: the system driver is used instead. */
+static int custom_driver(const char* dir)
+{
+    static char egl[1024], gles[1024];
+    char names[32][256], path[1024];
+    int n = 0;
+    egl[0] = gles[0] = 0;
+    DIR* d = opendir(dir);
+    if (!d) { fprintf(stderr, "[hotd3] GL driver: cannot open its folder\n"); return 0; }
+    for (struct dirent* e; n < 32 && (e = readdir(d));) {
+        size_t len = strlen(e->d_name);
+        if (len > 3 && len < sizeof names[0] && !strcmp(e->d_name + len - 3, ".so")) strcpy(names[n++], e->d_name);
+    }
+    closedir(d);
+    int loaded[32] = {0}, left = n;
+    for (int progress = 1; left && progress;) {
+        progress = 0;
+        for (int i = 0; i < n; i++) {
+            if (loaded[i]) continue;
+            snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+            if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL)) continue;
+            loaded[i] = 1, left--, progress = 1;
+            if (!strncmp(names[i], "libEGL", 6)) snprintf(egl, sizeof egl, "%s", path);
+            if (!strncmp(names[i], "libGLESv2", 9) || !strncmp(names[i], "libGLESv3", 9)) snprintf(gles, sizeof gles, "%s", path);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (loaded[i]) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+        const char* why = dlerror();
+        fprintf(stderr, "[hotd3] GL driver: %s does not load: %s\n", names[i], why ? why : "?");
+    }
+    if (!egl[0] || !gles[0]) {
+        fprintf(stderr, "[hotd3] GL driver: no libEGL / libGLESv2 that loads, using the system's\n");
+        return 0;
+    }
+    SDL_SetHint(SDL_HINT_EGL_LIBRARY, egl);
+    SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, gles);
+    fprintf(stderr, "[hotd3] GL driver: custom, %d of %d libraries loaded\n", n - left, n);
+    return 1;
+}
+
+static int open_window(void)
+{
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+    g_win = SDL_CreateWindow("The House of the Dead III", 0, 0, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
+    if (g_win && SDL_GL_CreateContext(g_win)) return 1;
+    fprintf(stderr, "[hotd3] window / GL context: %s\n", SDL_GetError());
+    if (g_win) SDL_DestroyWindow(g_win);
+    g_win = NULL;
+    return 0;
+}
+
+/* A crash: its signal, address and place written to hotd3.log (the launcher offers to report it), then the
+ * handler that was there before (Android's, for the tombstone and the exit reason) */
+static struct sigaction g_old_action[32];
+static void on_crash(int sig, siginfo_t* info, void* context)
+{
+    char line[512];
+    uintptr_t pc = 0;
+#if defined(__aarch64__)
+    pc = (uintptr_t)((ucontext_t*)context)->uc_mcontext.pc;
+#else
+    (void)context;
+#endif
+    Dl_info where = {0};
+    int known = pc && dladdr((void*)pc, &where) && where.dli_fname;
+    const char* lib = known ? strrchr(where.dli_fname, '/') : NULL;
+    int len = snprintf(line, sizeof line, "[hotd3] crash: signal %d (%s), address %p, pc %s+0x%lx%s%s\n", sig,
+                       sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL"
+                       : sig == SIGFPE ? "SIGFPE" : sig == SIGABRT ? "SIGABRT" : "?", info->si_addr,
+                       known ? (lib ? lib + 1 : where.dli_fname) : "?", (unsigned long)(known ? pc - (uintptr_t)where.dli_fbase : pc),
+                       known && where.dli_sname ? " " : "", known && where.dli_sname ? where.dli_sname : "");
+    if (len > 0) write(2, line, (size_t)(len < (int)sizeof line ? len : (int)sizeof line - 1));
+    sigaction(sig, &g_old_action[sig], NULL);
+    if (info->si_code <= 0) raise(sig);   /* sent (abort): send again; a fault happens again on return */
+}
+
+static void catch_crashes(void)
+{
+    const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_crash;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, &g_old_action[sigs[i]]);
+}
+
+int hotd3_gl_load(void* (*proc)(const char*), void* (*current)(void));
+static void* gl_proc(const char* name) { return (void*)SDL_GL_GetProcAddress(name); }
+static void* gl_current(void) { return (void*)SDL_GL_GetCurrentContext(); }
+
 static void option(const char* name, const char* value, const char** aspect)
 {
+    if (!strcmp(name, "--gl-driver")) g_gl_driver = value;
     if (!strcmp(name, "--aspect")) *aspect = value;
     else if (!strcmp(name, "--language")) hotd3_language = atoi(value);
     else if (!strcmp(name, "--framerate")) hotd3_framerate = atoi(value);
@@ -376,25 +484,39 @@ int main(int argc, char** argv)
         while (f && n < 8 && fscanf(f, "%63s %63s", name, values[n]) == 2) option(name, values[n], &aspect), n++;
         if (f) fclose(f);
     }
+    const char* ext = SDL_GetAndroidExternalStoragePath();
+    const char* in = SDL_GetAndroidInternalStoragePath();
+    char log[1024];   /* stderr (the runtime's and the game's log) to a file adb can pull and the launcher reports */
+    snprintf(log, sizeof log, "%s/hotd3.log", ext ? ext : ".");
+    if (freopen(log, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+    catch_crashes();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "[hotd3] SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
     g_sdl_thread = SDL_GetCurrentThreadID();
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
-    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
-    g_win = SDL_CreateWindow("The House of the Dead III", 0, 0, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
-    if (!g_win || !SDL_GL_CreateContext(g_win)) {
-        fprintf(stderr, "[hotd3] window / GL context: %s\n", SDL_GetError());
+    int custom = g_gl_driver && custom_driver(g_gl_driver);
+    int opened = open_window();
+    if (!opened && custom) {
+        fprintf(stderr, "[hotd3] GL driver: the custom one failed, using the system's\n");
+        SDL_ResetHint(SDL_HINT_EGL_LIBRARY);
+        SDL_ResetHint(SDL_HINT_OPENGL_LIBRARY);
+        SDL_GL_UnloadLibrary();
+        custom = 0;
+        opened = open_window();
+    }
+    if (!opened) return 1;
+    if (hotd3_gl_load(gl_proc, gl_current)) {
+        fprintf(stderr, "[hotd3] GL driver: OpenGL ES 3.0 entry points missing\n");
         return 1;
     }
+    {
+        const unsigned char* (*get_string)(unsigned) = (const unsigned char* (*)(unsigned))gl_proc("glGetString");
+        fprintf(stderr, "[hotd3] GL driver: %s, %s | %s\n", custom ? "custom" : "system",
+                (const char*)get_string(0x1F01 /* GL_RENDERER */), (const char*)get_string(0x1F02 /* GL_VERSION */));
+    }
     SDL_GL_SetSwapInterval(1);
-    const char* ext = SDL_GetAndroidExternalStoragePath();
-    const char* in = SDL_GetAndroidInternalStoragePath();
     g_keep_aspect = aspect && !strcmp(aspect, "4:3");
     char game[1024], writable[1024], probe[1100];
     /* the game folder: the app's private storage first (where the import puts it, and run-as can), then its
@@ -403,9 +525,6 @@ int main(int argc, char** argv)
     snprintf(probe, sizeof probe, "%s/exe/hod3pc.exe", game);
     if (!SDL_GetPathInfo(probe, NULL)) snprintf(game, sizeof game, "%s/game", ext ? ext : ".");
     snprintf(writable, sizeof writable, "%s/hotd3", in ? in : ".");
-    char log[1024];   /* stderr (the runtime's and the game's log) to a file adb can pull */
-    snprintf(log, sizeof log, "%s/hotd3.log", ext ? ext : ".");
-    if (freopen(log, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     char dump[1024];   /* adb shell touch <this> writes the next frame's draws to the log (d3d8_backend_gles.c) */
     snprintf(dump, sizeof dump, "%s/dump", ext ? ext : ".");
     setenv("HOTD3_DUMP", dump, 0);

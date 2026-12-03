@@ -67,4 +67,32 @@
     <string name="exit_message">Vuelves al lanzador. Se pierde la partida en curso.</string>
     <string name="exit_yes">Salir</string>
     <string name="exit_no">Seguir jugando</string>
+
+    <string name="driver">Driver de GPU (OpenGL ES)</string>
+    <string name="driver_label">Driver</string>
+    <string name="driver_system">Del sistema (recomendado)</string>
+    <string name="driver_install">Instalar driver (.zip)</string>
+    <string name="driver_remove">Quitar</string>
+    <string name="driver_remove_confirm">¿Quitar el driver «%1$s»? Se volverá a usar el del sistema.</string>
+    <string name="driver_help">Un .zip con un driver OpenGL ES para Android ARM64: libEGL*.so y libGLESv2*.so (por ejemplo, una compilación de Mesa). Los drivers Turnip / adrenotools de los emuladores son de Vulkan y no sirven aquí. Si el driver no carga, el juego usa el del sistema.</string>
+    <string name="driver_installing">Instalando el driver…</string>
+    <string name="driver_installed">Driver «%1$s» instalado y elegido. Si el juego falla con él, vuelve a «Del sistema».</string>
+    <string name="driver_too_big">El paquete es demasiado grande (más de 512 MB).</string>
+    <string name="driver_not_arm64">%1$s no es una biblioteca Android ARM64 (64 bits).</string>
+    <string name="driver_bad_zip">No es un .zip de driver válido.</string>
+    <string name="driver_vulkan">Este paquete es un driver de Vulkan (Turnip / adrenotools). El juego dibuja con OpenGL ES y necesita libEGL y libGLESv2.</string>
+    <string name="driver_no_gles">El paquete no tiene libEGL*.so y libGLESv2*.so.</string>
+
+    <string name="crash_title">El juego se cerró por un error</string>
+    <string name="crash_message">Motivo: %1$s</string>
+    <string name="crash_driver_hint">Se estaba usando un driver de GPU personalizado: prueba con el del sistema.</string>
+    <string name="report_explain">Al enviarlo se abre GitHub en el navegador con un informe ya escrito (teléfono, GPU, ajustes y las últimas líneas del registro, sin rutas). Lo revisas y lo publicas tú con tu cuenta; nada se envía sin que lo confirmes. El informe completo queda copiado en el portapapeles.</string>
+    <string name="report_send">Enviar a GitHub</string>
+    <string name="report_open">Abrir GitHub</string>
+    <string name="report_view">Ver informe</string>
+    <string name="report_later">Ahora no</string>
+    <string name="report_title_manual">Informe de diagnóstico</string>
+    <string name="report_intro">**Qué pasó** (qué estabas haciendo, en qué parte del juego):\n\n</string>
+    <string name="report_cut">(Registro recortado para caber en el enlace: el informe completo está en el portapapeles, pégalo aquí si hace falta.)</string>
+    <string name="report_no_browser">No hay navegador para abrir GitHub. El informe está copiado en el portapapeles.</string>
 </resources>

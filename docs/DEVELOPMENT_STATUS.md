@@ -96,6 +96,18 @@ Medido en un Redmi Note 8 (Adreno 610) en partida; todo el dibujo va por OpenGL 
 - Opciones de diagnóstico en `extra_args`: `--hints 0`, `--priority 0`, `--read-unlocked 0`, `--yield-mult N`, `--catchup-cap 0`.
 - Botones: en los menús se puede tocar la opción; **mantener pulsado II** pregunta si salir al lanzador (probado en el Redmi: vuelve al lanzador y termina el proceso del juego).
 
+## 2026-12-03 (5): drivers de GPU personalizados e informes de fallos
+
+- **Driver OpenGL ES personalizado** (lanzador, «Driver de GPU»): se instala un .zip con `libEGL*.so` y `libGLESv2*.so` ARM64 (y las bibliotecas que necesiten), por ejemplo una compilación de Mesa para Android; va a `files/drivers/<nombre>/` y el juego lo recibe con `--gl-driver <carpeta>`.
+  - El lado nativo carga cada `.so` de la carpeta (`RTLD_GLOBAL`, en el orden que permitan sus dependencias) y pasa el EGL y el GLES a SDL (`SDL_HINT_EGL_LIBRARY`, `SDL_HINT_OPENGL_LIBRARY`). Si no carga o no crea el contexto ES 3.0, vuelve al driver del sistema y lo anota en `hotd3.log`.
+  - El renderizador ya no enlaza `libGLESv3` / `libEGL`: sus 82 funciones GL se piden al contexto actual con `SDL_GL_GetProcAddress` (`runtime/graphics/gl_dyn.h`). Sin eso, las llamadas irían siempre al driver del sistema.
+  - Los drivers Turnip / adrenotools de los emuladores son de **Vulkan** y se rechazan con ese motivo: este renderizador es OpenGL ES.
+  - **Sin probar con un driver real**: no hay resultados con Mesa ni otro driver en un teléfono.
+- **Informes de fallos a GitHub**: un fallo del proceso del juego (crash Java o nativo, ANR, fallo al iniciar) o una línea de error en `hotd3.log` hace que el lanzador, al volver, ofrezca el informe. «Enviar a GitHub» abre en el navegador un issue nuevo ya escrito (teléfono, GPU, driver, ajustes, últimas líneas del registro sin rutas) que el jugador revisa y publica con su cuenta. La app no tiene ningún token y no envía nada por su cuenta; el informe completo queda en el portapapeles por si el enlace lo recorta. También desde «Diagnóstico».
+  - El juego anota sus crashes nativos en `hotd3.log` (`[hotd3] crash: signal 11 (SIGSEGV), address …, pc libmain.so+0x…`) y deja seguir al manejador de Android (tombstone y motivo de salida).
+  - `hotd3.log` se abre antes de crear la ventana: los fallos de SDL o del contexto GL quedan registrados.
+- Probado en el S25: con el driver del sistema a través del nuevo cargador, 60 fps en Full HD con MSAA 4× e imagen correcta (`GL driver: system, Adreno (TM) 830 | OpenGL ES 3.2`). Un `SIGSEGV` enviado al proceso del juego queda en `hotd3.log` y el lanzador muestra el aviso con «Enviar a GitHub». Sin probar: un driver personalizado real, la vuelta al del sistema cuando falla, la instalación desde el selector de archivos y el enlace abierto en el navegador.
+
 ## Próximos pasos
 
 1. Manchas verdes del vídeo: otra instrucción MMX mal levantada en la compensación de movimiento (`KNOWN_ISSUES.md` 4); probar las funciones de Sofdec con `difftest` de PCRecomp.

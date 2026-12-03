@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
@@ -26,7 +27,8 @@ import java.util.regex.Pattern;
 
 /**
  * A shareable report: device, GPU, OpenGL ES, app version, game files and the recent lines of the runtime's log
- * (hotd3.log, the native side's stderr). Nothing is sent automatically; paths and addresses are removed.
+ * (hotd3.log, the native side's stderr). Nothing is sent automatically: a report goes to GitHub only as a new issue
+ * the player sees, can edit and submits from their own browser and account. Paths and addresses are removed.
  */
 final class GameDiagnostics {
     private static final String LAUNCHER_LOG = "launcher.log";
@@ -34,6 +36,8 @@ final class GameDiagnostics {
     private static final Pattern PATH = Pattern.compile("(/(data|storage|sdcard|mnt)/[^\\s:;,)\"']*)");
     private static final Pattern IPV4 = Pattern.compile("\\b\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?\\b");
     private static String glInfo;
+    static final String ISSUES = "https://github.com/codepdbh/hotd3-android-evolved/issues/new";
+    private static final int URL_LIMIT = 7000;   /* GitHub refuses longer new-issue links */
 
     private GameDiagnostics() {}
 
@@ -103,6 +107,7 @@ final class GameDiagnostics {
                 .append("\nSoC: ").append(Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : Build.HARDWARE)
                 .append("\nGPU / OpenGL ES: ").append(gl())
                 .append("\nRenderer: Direct3D 8 HLE on OpenGL ES 3")
+                .append("\nGL driver: ").append(driver(context))
                 .append("\nGame files: ").append(GameDataImport.installed(files) ? "installed" : "missing");
         String exit = recentAbnormalExit(context);
         if (exit != null) report.append("\nRecent abnormal exit: ").append(exit);
@@ -114,6 +119,88 @@ final class GameDiagnostics {
         return report.append("\n```").toString();
     }
 
+    private static String driver(Context context) {
+        String name = context.getSharedPreferences("launcher", Context.MODE_PRIVATE).getString("gl_driver", "");
+        return name.isEmpty() ? "system" : "custom (" + sanitize(name) + ")";
+    }
+
+    /**
+     * What went wrong in the game run that started at {@code since} (ms): the game process's crash, native crash,
+     * ANR or failed start, or the runtime's own crash / error line; null when it ended normally.
+     */
+    static String problemSince(Context context, long since) {
+        String crash = crashLine(context, since);
+        String exit = exitSince(context, since);
+        if (exit != null && crash != null) return exit + ": " + crash;
+        return exit != null ? exit : crash != null ? crash : logChangedSince(context, since) ? lastError(context) : null;
+    }
+
+    private static boolean logChangedSince(Context context, long since) {
+        Path log = runtimeLog(context);
+        try {
+            return log != null && Files.isRegularFile(log) && Files.getLastModifiedTime(log).toMillis() >= since;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** The runtime's own crash line from that run, without its prefix. */
+    private static String crashLine(Context context, long since) {
+        if (!logChangedSince(context, since)) return null;
+        List<String> lines = readLines(runtimeLog(context));
+        for (int i = lines.size() - 1; i >= 0; --i) {
+            int at = lines.get(i).indexOf("[hotd3] crash: ");
+            if (at >= 0) return sanitize(lines.get(i).substring(at + 15).trim());
+        }
+        return null;
+    }
+
+    private static String exitSince(Context context, long since) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            ActivityManager activity = context.getSystemService(ActivityManager.class);
+            try {
+                if (activity != null) {
+                    for (ApplicationExitInfo exit : activity.getHistoricalProcessExitReasons(context.getPackageName(), 0, 8)) {
+                        if (exit.getTimestamp() < since || exit.getProcessName() == null
+                                || !exit.getProcessName().endsWith(":game")) continue;
+                        String why = null;
+                        switch (exit.getReason()) {
+                            case ApplicationExitInfo.REASON_CRASH: why = "Java crash"; break;
+                            case ApplicationExitInfo.REASON_CRASH_NATIVE: why = "Native crash"; break;
+                            case ApplicationExitInfo.REASON_ANR: why = "Application not responding"; break;
+                            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: why = "Initialization failure"; break;
+                            default: break;
+                        }
+                        if (why != null) {
+                            String d = exit.getDescription();   /* often just "crash" */
+                            return d == null || d.isEmpty() || d.equalsIgnoreCase("crash") ? why : why + " (" + sanitize(d) + ")";
+                        }
+                    }
+                }
+            } catch (SecurityException ignored) {
+                // the log still tells
+            }
+        }
+        return null;
+    }
+
+    /** A new GitHub issue with the report filled in, cut to what a link can carry (the whole is on the clipboard). */
+    static Uri issue(String title, String intro, String report, String cut) {
+        List<String> lines = new ArrayList<>(Arrays.asList(report.split("\n", -1)));
+        int runtime = lines.indexOf("Runtime (hotd3.log):");
+        Uri uri = build(title, intro + "\n\n" + report);
+        /* too long: the runtime log's oldest lines go first */
+        while (uri.toString().length() > URL_LIMIT && runtime >= 0 && runtime + 2 < lines.size() - 1) {
+            lines.remove(runtime + 1);
+            uri = build(title, intro + "\n\n" + cut + "\n\n" + String.join("\n", lines));
+        }
+        return uri;
+    }
+
+    private static Uri build(String title, String body) {
+        return Uri.parse(ISSUES).buildUpon().appendQueryParameter("title", title).appendQueryParameter("body", body).build();
+    }
+
     /** The last error-looking runtime line, for the launcher's summary. */
     static String lastError(Context context) {
         Path log = runtimeLog(context);
@@ -121,7 +208,9 @@ final class GameDiagnostics {
         List<String> lines = readLines(log);
         for (int i = lines.size() - 1; i >= 0; --i) {
             String l = lines.get(i).toLowerCase();
-            if (l.contains("cannot") || l.contains("fault") || l.contains("exitprocess") || l.contains("no guest memory"))
+            if (l.contains("cannot") || l.contains("fault") || l.contains("exitprocess") || l.contains("no guest memory")
+                    || l.contains("[hotd3] crash:") || l.contains("window / gl context") || l.contains("sdl_init:")
+                    || l.contains("entry points missing"))
                 return sanitize(lines.get(i).trim());
         }
         return null;

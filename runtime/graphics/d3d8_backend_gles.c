@@ -13,7 +13,7 @@
  * Textures are decoded to RGBA8 on upload (tex_decode.c: DXT and the 16-bit formats).
  */
 #include <GLES3/gl3.h>
-#include <EGL/egl.h>
+#include <stdint.h>
 #include <math.h>
 #include <time.h>
 #include <stdio.h>
@@ -21,6 +21,7 @@
 #include <string.h>
 #include "d3d8_backend.h"
 #include "tex_decode.h"
+#include "gl_dyn.h"
 
 /* the platform (APK): the window's size in pixels, and showing the finished frame (swap + events) */
 void hotd3_platform_window_size(int* w, int* h);
@@ -402,7 +403,7 @@ void d3d8_backend_init(uint32_t w, uint32_t h)
     glGenVertexArrays(1, &g_vao);
     glBindVertexArray(g_vao);
     if (ext && strstr(ext, "GL_EXT_buffer_storage") && hotd3_persistent)
-        g_buffer_storage = (buffer_storage_fn)eglGetProcAddress("glBufferStorageEXT");
+        g_buffer_storage = (buffer_storage_fn)g_gl_proc("glBufferStorageEXT");
     if (g_buffer_storage) {
         stream_init(&g_vertex_stream, GL_ARRAY_BUFFER, 4u << 20);
         stream_init(&g_index_stream, GL_ELEMENT_ARRAY_BUFFER, 1u << 20);
@@ -509,7 +510,7 @@ void d3d8_backend_texture_free(uint32_t handle)
     for (uint32_t level = 0; level < t->levels; level++) free(t->pending[level]);
     if (!t->image) {
         free(t);
-    } else if (eglGetCurrentContext() != EGL_NO_CONTEXT) {
+    } else if (g_gl_current() != NULL) {
         glDeleteTextures(1, &t->image);
         free(t);
     } else {
@@ -526,7 +527,7 @@ void d3d8_backend_texture_upload(uint32_t handle, uint32_t guest, uint32_t level
     if (!t || level >= t->levels || !data) return;
     uint64_t began = now_ns();
     g_frame_uploads++;
-    const int deferred = eglGetCurrentContext() == EGL_NO_CONTEXT;
+    const int deferred = g_gl_current() == NULL;
     const size_t size = (size_t)w * h * 4;
     uint8_t* rgba = deferred ? malloc(size) : scratch(size);
     if (!rgba) return;

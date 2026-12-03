@@ -65,4 +65,32 @@
     <string name="exit_message">You go back to the launcher. The game in progress is lost.</string>
     <string name="exit_yes">Leave</string>
     <string name="exit_no">Keep playing</string>
+
+    <string name="driver">GPU driver (OpenGL ES)</string>
+    <string name="driver_label">Driver</string>
+    <string name="driver_system">System (recommended)</string>
+    <string name="driver_install">Install driver (.zip)</string>
+    <string name="driver_remove">Remove</string>
+    <string name="driver_remove_confirm">Remove the driver “%1$s”? The system\'s will be used again.</string>
+    <string name="driver_help">A .zip with an OpenGL ES driver for Android ARM64: libEGL*.so and libGLESv2*.so (a Mesa build, for example). The Turnip / adrenotools drivers used by emulators are Vulkan drivers and do not work here. If the driver does not load, the game uses the system\'s.</string>
+    <string name="driver_installing">Installing the driver…</string>
+    <string name="driver_installed">Driver “%1$s” installed and selected. If the game fails with it, go back to “System”.</string>
+    <string name="driver_too_big">The package is too large (over 512 MB).</string>
+    <string name="driver_not_arm64">%1$s is not an Android ARM64 (64-bit) library.</string>
+    <string name="driver_bad_zip">Not a valid driver .zip.</string>
+    <string name="driver_vulkan">This package is a Vulkan driver (Turnip / adrenotools). The game draws with OpenGL ES and needs libEGL and libGLESv2.</string>
+    <string name="driver_no_gles">The package has no libEGL*.so and libGLESv2*.so.</string>
+
+    <string name="crash_title">The game closed because of an error</string>
+    <string name="crash_message">Reason: %1$s</string>
+    <string name="crash_driver_hint">A custom GPU driver was in use: try the system\'s.</string>
+    <string name="report_explain">Sending opens GitHub in the browser with a report already written (phone, GPU, settings and the last lines of the log, without paths). You review it and post it yourself with your account; nothing is sent until you confirm. The full report is also copied to the clipboard.</string>
+    <string name="report_send">Send to GitHub</string>
+    <string name="report_open">Open GitHub</string>
+    <string name="report_view">View report</string>
+    <string name="report_later">Not now</string>
+    <string name="report_title_manual">Diagnostics report</string>
+    <string name="report_intro">**What happened** (what you were doing, where in the game):\n\n</string>
+    <string name="report_cut">(Log trimmed to fit in the link: the full report is on the clipboard, paste it here if needed.)</string>
+    <string name="report_no_browser">No browser to open GitHub. The report is copied to the clipboard.</string>
 </resources>

@@ -15,6 +15,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.util.Log;
@@ -48,6 +49,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class LauncherActivity extends Activity {
     private static final int PICK_GAME_FOLDER = 1;
+    private static final int PICK_DRIVER = 2;
+    private static final String GL_DRIVER = "gl_driver";       /* a GpuDrivers name, "" = the system's */
+    private static final String LAUNCHED_AT = "launched_at";   /* the last game run's start (ms), 0 once checked */
     private static final String PREFS = "launcher";
     private static final String UI_LANGUAGE = "ui_language";
     private static final String GAME_LANGUAGE = "game_language";
@@ -77,6 +81,8 @@ public final class LauncherActivity extends Activity {
     private TextView filesStatus;
     private TextView lastError;
     private AlertDialog progress;
+    private Spinner driver;
+    private Button removeDriver;
     private int uiLanguage;
 
     @Override
@@ -184,6 +190,29 @@ public final class LauncherActivity extends Activity {
         slider(options, R.string.button_alpha, BUTTON_ALPHA, 20, 100, 70);
         addRow(panel, options, 12);
 
+        // GPU driver
+        LinearLayout gpu = card();
+        gpu.addView(heading(R.string.driver));
+        driver = selector(gpu, R.string.driver_label, new String[]{getString(R.string.driver_system)});
+        driver.setOnItemSelectedListener(new Selected(position -> {
+            String name = position == 0 ? "" : (String) driver.getItemAtPosition(position);
+            if (!name.equals(prefs.getString(GL_DRIVER, ""))) prefs.edit().putString(GL_DRIVER, name).apply();
+            removeDriver.setEnabled(position != 0);
+        }));
+        LinearLayout driverButtons = new LinearLayout(this);
+        Button installDriver = action(getString(R.string.driver_install), false);
+        installDriver.setOnClickListener(v -> pickDriver());
+        removeDriver = action(getString(R.string.driver_remove), false);
+        removeDriver.setOnClickListener(v -> confirmRemoveDriver());
+        driverButtons.addView(installDriver, new LinearLayout.LayoutParams(0, dp(50), 1.4f));
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(0, dp(50), 1);
+        removeParams.setMarginStart(dp(8));
+        driverButtons.addView(removeDriver, removeParams);
+        addRow(gpu, driverButtons, 10);
+        addRow(gpu, text(getString(R.string.driver_help), 12, MUTED), 8);
+        addRow(panel, gpu, 12);
+        loadDrivers();
+
         // controls
         LinearLayout controls = card();
         controls.addView(heading(R.string.controls));
@@ -216,6 +245,143 @@ public final class LauncherActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (play != null) refresh();
+        checkLastRun();
+    }
+
+    // ---- crash reports --------------------------------------------------------------------------
+
+    /** Back from a game run that crashed or logged an error: offer to report it (once per run). */
+    private void checkLastRun() {
+        long since = prefs.getLong(LAUNCHED_AT, 0);
+        if (since == 0) return;
+        worker.execute(() -> {
+            if (gameRunning()) return;
+            String problem = GameDiagnostics.problemSince(this, since);
+            if (problem == null) {   /* Android records a crash a moment after the process ends */
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                problem = GameDiagnostics.problemSince(this, since);
+            }
+            prefs.edit().putLong(LAUNCHED_AT, 0).apply();
+            if (problem == null) return;
+            GameDiagnostics.record(this, "Game run ended with a problem: " + problem);
+            String report = GameDiagnostics.report(this);
+            String found = problem;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                String message = getString(R.string.crash_message, found);
+                if (!prefs.getString(GL_DRIVER, "").isEmpty()) message += "\n\n" + getString(R.string.crash_driver_hint);
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.crash_title)
+                        .setMessage(message + "\n\n" + getString(R.string.report_explain))
+                        .setPositiveButton(R.string.report_send, (d, w) -> sendReport(report, found))
+                        .setNeutralButton(R.string.report_view, (d, w) -> showDiagnostics())
+                        .setNegativeButton(R.string.report_later, null)
+                        .show();
+            });
+        });
+    }
+
+    private boolean gameRunning() {
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        if (am == null || am.getRunningAppProcesses() == null) return false;
+        for (android.app.ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses())
+            if (p.processName != null && p.processName.endsWith(":game")) return true;
+        return false;
+    }
+
+    /** A new issue on GitHub, filled in, in the player's browser: nothing is posted until they submit it there. */
+    private void sendReport(String report, String problem) {
+        copy(report);
+        String title = "[" + Build.MODEL + "] " + (problem == null ? getString(R.string.report_title_manual)
+                : problem.length() > 90 ? problem.substring(0, 90) + "…" : problem);
+        Uri uri = GameDiagnostics.issue(title, getString(R.string.report_intro), report, getString(R.string.report_cut));
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.report_no_browser, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ---- GPU drivers ----------------------------------------------------------------------------
+
+    private void loadDrivers() {
+        worker.execute(() -> {
+            java.util.List<String> names = GpuDrivers.list(this);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                java.util.List<String> items = new java.util.ArrayList<>();
+                items.add(getString(R.string.driver_system));
+                items.addAll(names);
+                ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
+                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                driver.setAdapter(adapter);
+                String chosen = prefs.getString(GL_DRIVER, "");
+                int at = chosen.isEmpty() ? 0 : Math.max(0, items.indexOf(chosen));
+                if (at == 0 && !chosen.isEmpty()) prefs.edit().putString(GL_DRIVER, "").apply();   /* gone */
+                driver.setSelection(at);
+                removeDriver.setEnabled(at != 0);
+            });
+        });
+    }
+
+    private void pickDriver() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed",
+                        "application/octet-stream"});
+        try {
+            startActivityForResult(picker, PICK_DRIVER);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.no_picker, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void installDriver(Uri uri) {
+        Toast.makeText(this, R.string.driver_installing, Toast.LENGTH_SHORT).show();
+        worker.execute(() -> {
+            String toast;
+            try {
+                String name = GpuDrivers.install(this, uri);
+                prefs.edit().putString(GL_DRIVER, name).apply();
+                GameDiagnostics.record(this, "GL driver installed: " + name);
+                toast = getString(R.string.driver_installed, name);
+            } catch (GameDataImport.Failure f) {
+                GameDiagnostics.record(this, "GL driver refused: " + getResources().getResourceEntryName(f.message));
+                toast = getString(f.message, f.arguments);
+            } catch (IOException | RuntimeException e) {
+                Log.e("HOTD3", "Driver install failed", e);
+                toast = getString(R.string.driver_bad_zip);
+            }
+            String shown = toast;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                new AlertDialog.Builder(this).setTitle(R.string.driver).setMessage(shown)
+                        .setPositiveButton(android.R.string.ok, null).show();
+                loadDrivers();
+            });
+        });
+    }
+
+    private void confirmRemoveDriver() {
+        int position = driver.getSelectedItemPosition();
+        if (position <= 0) return;
+        String name = (String) driver.getItemAtPosition(position);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.driver_remove)
+                .setMessage(getString(R.string.driver_remove_confirm, name))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.driver_remove, (d, w) -> worker.execute(() -> {
+                    try {
+                        GpuDrivers.remove(this, name);
+                    } catch (IOException e) {
+                        Log.w("HOTD3", "Driver removal failed", e);
+                    }
+                    prefs.edit().putString(GL_DRIVER, "").apply();
+                    runOnUiThread(this::loadDrivers);
+                })).show();
     }
 
     private void refresh() {
@@ -241,10 +407,16 @@ public final class LauncherActivity extends Activity {
         int language = Math.min(prefs.getInt(GAME_LANGUAGE, 0), 3);
         String height = RESOLUTIONS[Math.min(prefs.getInt(RESOLUTION, 0), RESOLUTIONS.length - 1)];
         String msaa = ANTIALIASES[Math.min(prefs.getInt(ANTIALIAS, 0), ANTIALIASES.length - 1)];
-        String[] args = {"--aspect", aspect, "--language", Integer.toString(language), "--height", height, "--msaa", msaa};
+        String driverName = prefs.getString(GL_DRIVER, "");
+        Path driverDir = GpuDrivers.folder(this, driverName);
+        String[] args = driverDir == null
+                ? new String[]{"--aspect", aspect, "--language", Integer.toString(language), "--height", height, "--msaa", msaa}
+                : new String[]{"--aspect", aspect, "--language", Integer.toString(language), "--height", height, "--msaa", msaa,
+                        "--gl-driver", driverDir.toString()};
         GameDiagnostics.record(this, "Launch: aspect " + aspect + ", language " + language + ", height " + height
-                + ", msaa " + msaa
+                + ", msaa " + msaa + ", GL driver " + (driverDir == null ? "system" : driverName)
                 + ", buttons " + (prefs.getBoolean(BUTTONS, true) ? "on" : "off"));
+        prefs.edit().putLong(LAUNCHED_AT, System.currentTimeMillis()).apply();
         startActivity(new Intent(this, GameActivity.class)
                 .putExtra(GameActivity.EXTRA_ARGS, args)
                 .putExtra(GameActivity.EXTRA_SHOW_BUTTONS, prefs.getBoolean(BUTTONS, true))
@@ -266,6 +438,10 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_DRIVER && result == RESULT_OK && data != null && data.getData() != null) {
+            installDriver(data.getData());
+            return;
+        }
         if (request != PICK_GAME_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         if (!DocumentsContract.isTreeUri(uri)) return;
@@ -338,7 +514,12 @@ public final class LauncherActivity extends Activity {
                         .setView(sv)
                         .setNegativeButton(R.string.copy, (d, w) -> copy(report))
                         .setNeutralButton(R.string.save, (d, w) -> save(report))
-                        .setPositiveButton(android.R.string.ok, null)
+                        .setPositiveButton(R.string.report_send, (d, w) -> new AlertDialog.Builder(this)
+                                .setTitle(R.string.report_send)
+                                .setMessage(R.string.report_explain)
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .setPositiveButton(R.string.report_open, (d2, w2) -> sendReport(report, null))
+                                .show())
                         .show();
             });
         });

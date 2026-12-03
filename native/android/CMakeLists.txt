@@ -33,5 +33,5 @@ target_compile_definitions(main PRIVATE HOTD3_NO_MAIN
 # everything is built without warnings, the generated code's are expected
 set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
 target_compile_options(main PRIVATE -w -fno-strict-aliasing)
-target_link_libraries(main PRIVATE SDL3::SDL3-shared GLESv3 EGL android log m)
+target_link_libraries(main PRIVATE SDL3::SDL3-shared android log m)
 target_link_options(main PRIVATE -Wl,-z,max-page-size=16384)

@@ -265,9 +265,42 @@ static void pump(void)
     mouse_buttons();
 }
 
+/* Android's performance hints (API 33+, looked up at run time): each frame tells the system how long it took against
+ * the game's 1/60 s, so the CPU's clock rises before frames are lost rather than after. Nothing on older systems. */
+#include <dlfcn.h>
+#include <time.h>
+#include <unistd.h>
+typedef void* (*hint_manager_fn)(void);
+typedef void* (*hint_session_fn)(void*, const int32_t*, size_t, int64_t);
+typedef int (*hint_report_fn)(void*, int64_t);
+static void performance_hint(void)
+{
+    static int tried;
+    static void* session;
+    static hint_report_fn report;
+    static int64_t last;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+    if (!tried) {
+        tried = 1;
+        void* lib = dlopen("libandroid.so", RTLD_NOW);
+        hint_manager_fn manager = lib ? (hint_manager_fn)dlsym(lib, "APerformanceHint_getManager") : NULL;
+        hint_session_fn create = lib ? (hint_session_fn)dlsym(lib, "APerformanceHint_createSession") : NULL;
+        report = lib ? (hint_report_fn)dlsym(lib, "APerformanceHint_reportActualWorkDuration") : NULL;
+        void* m = manager ? manager() : NULL;
+        int32_t tid = (int32_t)gettid();
+        session = m && create && report ? create(m, &tid, 1, 16666667ll) : NULL;
+        fprintf(stderr, "[hotd3] performance hints: %s\n", session ? "on (1/60 s target)" : "not available");
+    }
+    if (session && last && now - last > 0 && now - last < 1000000000ll) report(session, now - last);
+    last = now;
+}
+
 void hotd3_platform_swap(void)
 {
     SDL_GL_SwapWindow(g_win);
+    performance_hint();
     if (g_profile) hotd3_profile_report();
     pump();
 }

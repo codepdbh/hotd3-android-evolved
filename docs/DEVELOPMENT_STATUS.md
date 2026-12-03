@@ -79,6 +79,7 @@ Medido en un Redmi Note 8 (Adreno 610) en partida; todo el dibujo va por OpenGL 
 - **GPU por teselas** (Adreno, Mali, PowerVR): al presentar, profundidad / stencil (y el color MSAA ya resuelto) se descartan con `glInvalidateFramebuffer` si el juego los borró enteros, para no escribirlos a memoria.
 - MSAA limitado a lo que la GPU admite por formato (`glGetInternalformativ`); si el back buffer no queda completo, se repite sin MSAA. Sin `GL_EXT_buffer_storage` los vértices van como arrays del cliente (el driver los copia al dibujar): en el Adreno 610, 24–32 fps, igual que el anillo persistente (mapear un rango por dibujo daba 8 fps). `--persistent 0` fuerza ese camino para probarlo.
 - Medido en el Redmi Note 8 (Adreno 610) en partida: HD 720p sin MSAA 25–43 fps; Full HD 2340×1080 14–18 fps (sin MSAA) y ~10 (MSAA 4×); la automática se queda en 720p sin MSAA.
+- Medido en un Galaxy S25 Ultra (Snapdragon 8 Elite, SM8750) en partida: la automática sube sola de 720p a **Full HD 2340×1080 con MSAA 4×** y se mantiene a **60 fps** (la GPU, ~0,5 ms por frame).
 - **Sin probar todavía en MediaTek** (Dimensity / Helio con Mali o PowerVR): el código evita lo propio de Adreno, pero no hay resultados de esos teléfonos.
 - Requisitos: Android 10+, ARM64 y OpenGL ES 3.0. Los teléfonos con Android de 32 bits (algunos Helio A / P con Android Go) no pueden instalarla: la memoria del juego (4 GB de direcciones) necesita un proceso de 64 bits.
 

@@ -273,6 +273,7 @@ static void pump(void)
 typedef void* (*hint_manager_fn)(void);
 typedef void* (*hint_session_fn)(void*, const int32_t*, size_t, int64_t);
 typedef int (*hint_report_fn)(void*, int64_t);
+static int g_hints = 1;   /* --hints 0: none */
 static void performance_hint(void)
 {
     static int tried;
@@ -284,6 +285,7 @@ static void performance_hint(void)
     int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
     if (!tried) {
         tried = 1;
+        if (!g_hints) { fprintf(stderr, "[hotd3] performance hints: off\n"); return; }
         void* lib = dlopen("libandroid.so", RTLD_NOW);
         hint_manager_fn manager = lib ? (hint_manager_fn)dlsym(lib, "APerformanceHint_getManager") : NULL;
         hint_session_fn create = lib ? (hint_session_fn)dlsym(lib, "APerformanceHint_createSession") : NULL;
@@ -337,6 +339,8 @@ static void start_audio(void)
 extern int hotd3_language, hotd3_framerate;
 int hotd3_render_height = 0;  /* d3d8_backend_gles.c: 0 = automatic, -1 = the screen's own, else 480 / 720 / 1080 */
 int hotd3_msaa = 0;          /* samples: 0 = automatic (4), -1 = off */
+extern int hle_priority_enabled, hle_read_unlocked, hle_yield_every_mult;
+int hotd3_cap_catch_up = 1;   /* host_lite.c, kernel32_ext.c: experiments */
 int hotd3_persistent = 1;    /* 0: stream vertices without GL_EXT_buffer_storage (as on drivers without it) */
 int hotd3_adaptive = 1;      /* quality steps down by itself unless --height fixes it */
 
@@ -349,6 +353,11 @@ static void option(const char* name, const char* value, const char** aspect)
     else if (!strcmp(name, "--msaa")) hotd3_msaa = atoi(value);
     else if (!strcmp(name, "--adaptive")) hotd3_adaptive = atoi(value);
     else if (!strcmp(name, "--persistent")) hotd3_persistent = atoi(value);
+    else if (!strcmp(name, "--hints")) g_hints = atoi(value);
+    else if (!strcmp(name, "--catchup-cap")) hotd3_cap_catch_up = atoi(value);
+    else if (!strcmp(name, "--yield-mult")) hle_yield_every_mult = atoi(value);
+    else if (!strcmp(name, "--priority")) hle_priority_enabled = atoi(value);
+    else if (!strcmp(name, "--read-unlocked")) hle_read_unlocked = atoi(value);
     else if (!strcmp(name, "--profile")) g_profile = atoi(value);
 }
 

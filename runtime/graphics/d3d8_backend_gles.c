@@ -62,8 +62,8 @@ static unsigned g_frame_uploads, g_frame_textures_new;
 static uint64_t g_frame_upload_ns;
 extern volatile uint64_t hle_read_bytes;
 uint64_t hle_thread_mach_wait_ns(void);
-extern volatile uint64_t hle_qpc_hidden_us;
 void hle_set_priority_thread(void);
+static void cap_catch_up(void);   /* the game's catching up after a stall, bounded (below, with guest memory) */
 static uint64_t now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }   /* vertices from client memory (no GL_EXT_buffer_storage), see stream_data */
 static int g_stencil_ever;   /* the game has used the stencil test (else the stencil's contents never matter) */
 static float g_aniso;
@@ -935,10 +935,8 @@ void d3d8_backend_present(void)
     glColorMask(1, 1, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glBlitFramebuffer(0, 0, g_fw, g_fh, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-    {   /* the thread that draws is the game's main loop: it gets the machine first (host_lite.c) */
-        static int marked;
-        if (!marked) marked = 1, hle_set_priority_thread();
-    }
+    cap_catch_up();
+    hle_set_priority_thread();   /* the thread that draws gets the machine first while it draws (host_lite.c) */
     {   /* frames per second and where the time goes, every 5 s: the game (lifted code + HLE) vs. present + swap */
         static uint64_t window_start, game_ns, present_ns, last_end;
         static unsigned window_frames, draws_at_start;
@@ -960,12 +958,6 @@ void d3d8_backend_present(void)
                         (after - prev_after) / 1e6, last_end ? (before - last_end) / 1e6 : 0.0, (wait_now - wait_before) / 1e6,
                         (after - before) / 1e6, g_frame_textures_new, g_frame_uploads, g_frame_upload_ns / 1e6,
                         (unsigned long long)((read_now - read_before) >> 10));
-            /* The game steps its world at 1/60 s and, after a long frame, races through the time it lost (drawing
-             * nothing) until it catches up: after a stall the play ran visibly fast. A stall's time beyond 50 ms is
-             * taken out of the game's clock (QueryPerformanceCounter), so it carries on from where it was instead;
-             * frames merely slow (a phone at 30-45 fps) keep their catching up, and the game its speed. */
-            if (prev_after && after - prev_after > 50000000ull)
-                hle_qpc_hidden_us += (after - prev_after - 50000000ull) / 1000u;
             prev_after = after, read_before = read_now, wait_before = wait_now;
             g_frame_uploads = g_frame_textures_new = 0, g_frame_upload_ns = 0;
         }
@@ -997,3 +989,17 @@ void d3d8_backend_present(void)
 /* d3d8_hle.c keeps the backend handle at the object's O_BACKEND (60) */
 #include "win32hle.h"
 static uint32_t guest_texture_handle(uint32_t t) { return MEM32(t + 60); }
+
+/* The game (hod3pc.exe EU, its frame loop at 0x4B30E0-0x4B3427) steps its world once a frame against a fixed 1/60 s
+ * and, after a frame over that, keeps the excess as a debt (float at 0x9D4A50) that it pays by not sleeping and by
+ * skipping draws (count at 0x936364) until caught up: after a stall on a phone (a load mid-play) the play raced.
+ * Capped at three frames' time, a stall is just a pause; slow frames (30-45 fps) still keep the game's speed.
+ * (Taking the stall out of QueryPerformanceCounter instead slowed the clock the game's own fades and waits run on:
+ * loads grew from 0.6 to 3 s.) */
+static void cap_catch_up(void)
+{
+    extern int hotd3_cap_catch_up;
+    if (!hotd3_cap_catch_up) return;
+    const float most = 3.0f / 60.0f;
+    if (MEMF(0x9D4A50u) > most) MEMF(0x9D4A50u) = most;
+}

@@ -156,7 +156,7 @@ index 3a536fd..fd51cdc 100644
  
  /* ---------------------------------------------------------- handles
 diff --git a/runtime/win32hle/kernel32.c b/runtime/win32hle/kernel32.c
-index 6d59508..0a506be 100644
+index 6d59508..afc4566 100644
 --- a/runtime/win32hle/kernel32.c
 +++ b/runtime/win32hle/kernel32.c
 @@ -366,7 +366,8 @@ static void k_InterlockedExchangeAdd(void) { RET(__sync_fetch_and_add((volatile
@@ -223,6 +223,14 @@ index 6d59508..0a506be 100644
  static void k_WaitForSingleObject(void) { uint32_t h = A32(0); RET(hle_wait(1, &h, 0, A32(1)), 2); }
  static void k_WaitForSingleObjectEx(void) { uint32_t h = A32(0); RET(hle_wait(1, &h, 0, A32(1)), 3); }
  static void k_WaitForMultipleObjects(void) {             /* (n, handles, all, timeout) */
+@@ -691,7 +714,6 @@ const win32hle_shim win32hle_kernel32[] = {
+     { "SetCommState",       k_fail_2 },
+     { "SetCommTimeouts",    k_fail_2 },
+     { "DeviceIoControl",    k_fail_8 },
+-    { "GetOverlappedResult",k_fail_4 },
+     { "SetPriorityClass",   k_ret1_2 },
+     { "SetErrorMode",       k_ret1_1 },
+     { 0, 0 }
 diff --git a/runtime/win32hle/kernel32_crt.c b/runtime/win32hle/kernel32_crt.c
 index b4b150c..b1b3f54 100644
 --- a/runtime/win32hle/kernel32_crt.c
@@ -263,10 +271,10 @@ index b4b150c..b1b3f54 100644
      { "GetExitCodeThread",            k_GetExitCodeThread },
      { "SetThreadPriority",            k_SetThreadPriority },
 diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
-index 8ec90c5..27041f0 100644
+index 8ec90c5..258a224 100644
 --- a/runtime/win32hle/kernel32_ext.c
 +++ b/runtime/win32hle/kernel32_ext.c
-@@ -148,18 +148,25 @@ static void k_CreateFileA(void) {
+@@ -148,21 +148,52 @@ static void k_CreateFileA(void) {
      RET(new_file(fd), 7);
  }
  
@@ -275,23 +283,60 @@ index 8ec90c5..27041f0 100644
  static void k_ReadFile(void) {                           /* (h,buf,n,&read,ovl) */
      int fd = fd_of(A32(0));
      uint8_t *buf = (uint8_t *)APTR(1);
-     uint32_t n = A32(2), *pr = (uint32_t *)APTR(3), got = 0;
+-    uint32_t n = A32(2), *pr = (uint32_t *)APTR(3), got = 0;
++    uint32_t n = A32(2), *pr = (uint32_t *)APTR(3), got = 0, ovl = A32(4);
      if (pr) *pr = 0;
      if (fd < 0) { hle_set_last_error(ERROR_INVALID_HANDLE); RET(0, 5); }
++    /* With an OVERLAPPED the read is at ITS offset (Offset +8, OffsetHigh +12), not the file pointer's, and finishes
++     * here: Internal (+0) = STATUS_SUCCESS, InternalHigh (+4) = bytes, hEvent (+16) signalled. CRI ADX streams the
++     * game's voices that way and checks the result with GetOverlappedResult (below). */
++    off_t at = ovl ? (off_t)(((uint64_t)MEM32(ovl + 12) << 32) | MEM32(ovl + 8)) : -1;
 +    /* the machine is given up while the disk works: a loader or a sound stream reading must not stop the game's
 +     * other threads (on Windows they run on) */
 +    if (hle_read_unlocked) hle_block_begin();
      while (got < n) {
-         ssize_t r = read(fd, buf + got, n - got);
+-        ssize_t r = read(fd, buf + got, n - got);
++        ssize_t r = at >= 0 ? pread(fd, buf + got, n - got, at + got) : read(fd, buf + got, n - got);
          if (r < 0 && errno == EINTR) continue;
          if (r <= 0) break;
          got += (uint32_t)r;
      }
++    if (at >= 0) lseek(fd, at + got, SEEK_SET);   /* (a handle opened without FILE_FLAG_OVERLAPPED moves on too) */
 +    if (hle_read_unlocked) hle_block_end();
 +    __sync_fetch_and_add(&hle_read_bytes, got);
      if (pr) *pr = got;
++    if (ovl) {
++        static int said;
++        if (said < 4) said++, fprintf(stderr, "[kernel32] ReadFile with OVERLAPPED: %u bytes at 0x%llX\n", n,
++                                      (unsigned long long)at);
++        MEM32(ovl + 0) = 0, MEM32(ovl + 4) = got;
++        if (MEM32(ovl + 16)) hle_set_event(MEM32(ovl + 16));
++    }
++    hle_set_last_error(0);
      RET(1, 5);                                           /* EOF is success with 0 read */
  }
++/* GetOverlappedResult(h, ovl, &bytes, wait): every read finished in ReadFile, so its result is in the OVERLAPPED */
++static void k_GetOverlappedResult(void) {
++    uint32_t ovl = A32(1), *pn = (uint32_t *)APTR(2);
++    static int said;
++    if (!said) said = 1, fprintf(stderr, "[kernel32] GetOverlappedResult\n");
++    if (!ovl) { hle_set_last_error(87u /* INVALID_PARAMETER */); RET(0, 4); }
++    if (pn) *pn = MEM32(ovl + 4);
++    if (MEM32(ovl + 0) == 0x103u) { hle_set_last_error(996u /* IO_INCOMPLETE */); RET(0, 4); }   /* STATUS_PENDING */
++    hle_set_last_error(0);
++    RET(1, 4);
++}
+ static void k_WriteFile(void) {                          /* (h,buf,n,&written,ovl) */
+     int fd = fd_of(A32(0));
+     const uint8_t *buf = (const uint8_t *)APTR(1);
+@@ -855,6 +886,7 @@ const win32hle_shim win32hle_kernel32_ext[] = {
+     { "_lwrite", k__lwrite }, { "_lclose", k__lclose }, { "_llseek", k__llseek },
+     { "CreateFileA",                k_CreateFileA },
+     { "ReadFile",                   k_ReadFile },
++    { "GetOverlappedResult",        k_GetOverlappedResult },
+     { "WriteFile",                  k_WriteFile },
+     { "SetFilePointer",             k_SetFilePointer },
+     { "SetEndOfFile",               k_SetEndOfFile },
 diff --git a/runtime/win32hle/winmm.c b/runtime/win32hle/winmm.c
 index 817c448..d134a7a 100644
 --- a/runtime/win32hle/winmm.c

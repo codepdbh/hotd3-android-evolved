@@ -108,6 +108,13 @@ Medido en un Redmi Note 8 (Adreno 610) en partida; todo el dibujo va por OpenGL 
   - `hotd3.log` se abre antes de crear la ventana: los fallos de SDL o del contexto GL quedan registrados.
 - Probado en el S25: con el driver del sistema a través del nuevo cargador, 60 fps en Full HD con MSAA 4× e imagen correcta (`GL driver: system, Adreno (TM) 830 | OpenGL ES 3.2`). Un `SIGSEGV` enviado al proceso del juego queda en `hotd3.log` y el lanzador muestra el aviso con «Enviar a GitHub». Sin probar: un driver personalizado real, la vuelta al del sistema cuando falla, la instalación desde el selector de archivos y el enlace abierto en el navegador.
 
+## 2026-12-07: voces en bucle en las escenas durante la partida
+
+- Síntoma (informado por el jugador): en las escenas con diálogo dentro de la partida, la voz suena los primeros segundos y luego repite ese trozo en bucle.
+- Causa probable: CRI ADX lee las voces en streaming con `ReadFile` y una estructura `OVERLAPPED`, y comprueba cada lectura con `GetOverlappedResult`. win32hle ignoraba la `OVERLAPPED` (leía donde estuviera el puntero del archivo, no en su `Offset`, y no la marcaba como terminada ni señalaba su evento) y `GetOverlappedResult` fallaba siempre. Sin datos nuevos, el buffer de DirectSound (en bucle) repite lo primero que recibió.
+- Arreglo (`kernel32_ext.c`, en `patches/pcrecomp-hotd3.patch`): con `OVERLAPPED`, `ReadFile` lee con `pread` en su `Offset`/`OffsetHigh`, deja `Internal` = 0 e `InternalHigh` = bytes leídos y señala `hEvent`; `GetOverlappedResult` devuelve ese resultado. El juego no usa `IDirectSoundNotify` (su GUID no está en el ejecutable).
+- **Sin comprobar todavía en el teléfono**: el registro dirá `[kernel32] ReadFile with OVERLAPPED` y `[kernel32] GetOverlappedResult` si el juego usa ese camino; falta escuchar una escena.
+
 ## Próximos pasos
 
 1. Manchas verdes del vídeo: otra instrucción MMX mal levantada en la compensación de movimiento (`KNOWN_ISSUES.md` 4); probar las funciones de Sofdec con `difftest` de PCRecomp.

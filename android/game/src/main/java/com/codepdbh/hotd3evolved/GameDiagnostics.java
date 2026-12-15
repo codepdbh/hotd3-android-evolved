@@ -108,7 +108,9 @@ final class GameDiagnostics {
                 .append("\nGPU / OpenGL ES: ").append(gl())
                 .append("\nRenderer: Direct3D 8 HLE on OpenGL ES 3")
                 .append("\nGL driver: ").append(driver(context))
-                .append("\nGame files: ").append(GameDataImport.installed(files) ? "installed" : "missing");
+                .append("\nGame files: ").append("shared folder ")
+                .append(SharedGameFolder.check(context).state).append(", private copy ")
+                .append(GameDataImport.installed(files) ? "installed" : "missing");
         String exit = recentAbnormalExit(context);
         if (exit != null) report.append("\nRecent abnormal exit: ").append(exit);
         appendRecent(report, "Launcher", readLines(files.resolve(LAUNCHER_LOG)), 8);

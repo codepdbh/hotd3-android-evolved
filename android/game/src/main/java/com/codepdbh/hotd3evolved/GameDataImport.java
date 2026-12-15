@@ -65,9 +65,13 @@ final class GameDataImport {
 
     /** Whether an installed copy looks complete (the required files are there). */
     static boolean installed(Path files) {
-        Path game = target(files);
-        for (String r : REQUIRED) if (find(game, r) == null) return false;
-        return true;
+        return missing(target(files)) == null;
+    }
+
+    /** The first required file a game folder lacks; null when it has them all. */
+    static String missing(Path game) {
+        for (String r : REQUIRED) if (find(game, r) == null) return r;
+        return null;
     }
 
     /** A relative path under base, matching each part's name without regard to case; null if absent. */

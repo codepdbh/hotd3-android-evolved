@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="play">Play</string>
-    <string name="play_needs_files">Import the game files to play</string>
+    <string name="play_needs_files">The game files are missing</string>
     <string name="files">Game files</string>
-    <string name="files_ready">Game installed</string>
-    <string name="files_missing">The game files are missing</string>
+    <string name="files_ready">Game installed (the app\'s private copy)</string>
+    <string name="folder_ready">Game ready: read from the %1$s folder in the internal storage</string>
+    <string name="folder_no_access">To read the %1$s folder in the internal storage, the app needs file access permission.</string>
+    <string name="folder_empty">The %1$s folder in the internal storage is empty: copy the game files into it.</string>
+    <string name="folder_incomplete">The %1$s folder in the internal storage lacks %2$s</string>
+    <string name="folder_allow">Allow access to the folder</string>
     <string name="import_game">Import the game folder</string>
-    <string name="files_help">Choose the folder of your PC copy of the game (the one with exe/hod3pc.exe, fs, fs2, media and mvi). It is copied into the app\'s private storage (about 450 MB). The app includes none of the game\'s files.</string>
+    <string name="files_help">Copy your PC game (the folders exe, fs, fs2, language, media and mvi) into the hotd3androidevolved folder of the internal storage: the game reads it there, without a second copy. If you would rather not give that permission, “Import” copies the files into the app\'s private storage (about 450 MB). The app includes none of the game\'s files.</string>
     <string name="settings">Settings</string>
     <string name="ui_language">Launcher language</string>
     <string name="game_language">Game language</string>

@@ -349,6 +349,7 @@ int hotd3_cap_catch_up = 1;   /* host_lite.c, kernel32_ext.c: experiments */
 int hotd3_persistent = 1;    /* 0: stream vertices without GL_EXT_buffer_storage (as on drivers without it) */
 int hotd3_adaptive = 1;      /* quality steps down by itself unless --height fixes it */
 
+static const char* g_game;        /* --game <folder>: the game's files (the launcher: hotd3androidevolved/ or the private copy) */
 static const char* g_gl_driver;   /* --gl-driver <folder>: a custom OpenGL ES driver (LauncherActivity installs it) */
 
 /* A custom driver: every .so in its folder loaded (RTLD_GLOBAL, in whatever order their dependencies allow, since
@@ -454,6 +455,7 @@ static void* gl_current(void) { return (void*)SDL_GL_GetCurrentContext(); }
 static void option(const char* name, const char* value, const char** aspect)
 {
     if (!strcmp(name, "--gl-driver")) g_gl_driver = value;
+    else if (!strcmp(name, "--game")) g_game = value;
     if (!strcmp(name, "--aspect")) *aspect = value;
     else if (!strcmp(name, "--language")) hotd3_language = atoi(value);
     else if (!strcmp(name, "--framerate")) hotd3_framerate = atoi(value);
@@ -519,10 +521,15 @@ int main(int argc, char** argv)
     SDL_GL_SetSwapInterval(1);
     g_keep_aspect = aspect && !strcmp(aspect, "4:3");
     char game[1024], writable[1024], probe[1100];
-    /* the game folder: the app's private storage first (where the import puts it, and run-as can), then its
-     * external files folder */
-    snprintf(game, sizeof game, "%s/game", in ? in : ".");
+    /* the game folder: the launcher's choice, else the app's private storage (where the import puts it, and run-as
+     * can), then its external files folder */
+    snprintf(game, sizeof game, "%s", g_game ? g_game : "");
     snprintf(probe, sizeof probe, "%s/exe/hod3pc.exe", game);
+    if (!g_game || access(probe, R_OK)) {
+        if (g_game) fprintf(stderr, "[hotd3] %s is not readable, looking in the app's own folders\n", probe);
+        snprintf(game, sizeof game, "%s/game", in ? in : ".");
+        snprintf(probe, sizeof probe, "%s/exe/hod3pc.exe", game);
+    }
     if (!SDL_GetPathInfo(probe, NULL)) snprintf(game, sizeof game, "%s/game", ext ? ext : ".");
     snprintf(writable, sizeof writable, "%s/hotd3", in ? in : ".");
     char dump[1024];   /* adb shell touch <this> writes the next frame's draws to the log (d3d8_backend_gles.c) */

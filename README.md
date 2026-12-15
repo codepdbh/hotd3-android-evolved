@@ -31,10 +31,10 @@ python scripts/generate_recomp.py <juego>/hod3pc.exe
 ## APK para Android (ARM64, Android 10 o superior)
 
 1. Descarga e instala la APK ARM64 de [GitHub Releases](https://github.com/codepdbh/hotd3-android-evolved/releases). El teléfono necesita OpenGL ES 3.0.
-2. Copia al teléfono la carpeta de tu juego de PC, con las carpetas `fs` y `mvi` y el ejecutable europeo `hod3pc.exe` en `exe` o en la raíz.
-3. Abre el lanzador y pulsa **Importar carpeta del juego**. Selecciona la carpeta que copiaste. El lanzador verifica el SHA-256 del ejecutable y copia los datos a la memoria privada de la app.
+2. Crea la carpeta `hotd3androidevolved` en la memoria interna del teléfono y copia en ella las carpetas de tu juego de PC: `exe` (con el ejecutable europeo `hod3pc.exe`), `fs`, `fs2`, `language`, `media` y `mvi`.
+3. Abre el lanzador, pulsa **Permitir acceso a la carpeta** y concede el permiso: el juego se lee de ahí, sin copiarlo (el lanzador verifica el SHA-256 del ejecutable). Sin ese permiso, **Importar carpeta del juego** copia los datos a la memoria privada de la app.
 
-La APK incluye el port recompilado. Los datos de juego se importan desde tu copia. Si tenías instalada una APK de depuración con otra firma, Android requiere desinstalarla antes de instalar la APK release. Al desinstalar se borran los archivos importados y los ajustes de esa instalación.
+La APK incluye el port recompilado. Los datos del juego salen de tu copia. Si tenías instalada una APK de depuración con otra firma, Android requiere desinstalarla antes de instalar la APK release. Al desinstalar se borran los archivos importados, las partidas y los ajustes de esa instalación; la carpeta `hotd3androidevolved` se queda.
 
 ## Compilar la APK en Windows
 

@@ -113,7 +113,14 @@ Medido en un Redmi Note 8 (Adreno 610) en partida; todo el dibujo va por OpenGL 
 - Síntoma (informado por el jugador): en las escenas con diálogo dentro de la partida, la voz suena los primeros segundos y luego repite ese trozo en bucle.
 - Causa probable: CRI ADX lee las voces en streaming con `ReadFile` y una estructura `OVERLAPPED`, y comprueba cada lectura con `GetOverlappedResult`. win32hle ignoraba la `OVERLAPPED` (leía donde estuviera el puntero del archivo, no en su `Offset`, y no la marcaba como terminada ni señalaba su evento) y `GetOverlappedResult` fallaba siempre. Sin datos nuevos, el buffer de DirectSound (en bucle) repite lo primero que recibió.
 - Arreglo (`kernel32_ext.c`, en `patches/pcrecomp-hotd3.patch`): con `OVERLAPPED`, `ReadFile` lee con `pread` en su `Offset`/`OffsetHigh`, deja `Internal` = 0 e `InternalHigh` = bytes leídos y señala `hEvent`; `GetOverlappedResult` devuelve ese resultado. El juego no usa `IDirectSoundNotify` (su GUID no está en el ejecutable).
-- **Sin comprobar todavía en el teléfono**: el registro dirá `[kernel32] ReadFile with OVERLAPPED` y `[kernel32] GetOverlappedResult` si el juego usa ese camino; falta escuchar una escena.
+- **Causa descartada (2026-12-15, S25)**: en la escena con diálogo del comienzo de la partida el registro no tiene ni una línea `[kernel32] ReadFile with OVERLAPPED` ni `GetOverlappedResult`: ahí el juego no usa ese camino, así que este arreglo no explica las voces en bucle. **El problema sigue abierto.** Siguiente paso: registrar por cada buffer en bucle lo reproducido y lo escrito con `Lock`, para ver cuándo deja de rellenarse.
+
+## 2026-12-15: los archivos del juego, desde la memoria interna
+
+- El juego lee sus archivos directamente de `hotd3androidevolved/` en la memoria interna (`/storage/emulated/0`), sin copiarlos (`SharedGameFolder.java`): las carpetas `exe`, `fs`, `fs2`, `language`, `media` y `mvi`, ahí mismo o dentro de una carpeta. El lanzador comprueba que estén los archivos necesarios y el SHA-256 de `hod3pc.exe` (otra vez solo si el archivo cambia) y pasa la carpeta con `--game`.
+- Necesita «Acceso a todos los archivos» en Android 11 o posterior (permiso de almacenamiento en Android 10); el botón «Permitir acceso a la carpeta» abre esa pantalla. Con el permiso, la app crea la carpeta si no existe.
+- Si la carpeta no está completa o no hay permiso, se usa la copia privada de «Importar». Las partidas guardadas siguen en la memoria privada.
+- Probado en el S25: aviso y botón sin permiso; con permiso, los `.AFS` abiertos por el juego son los de la carpeta, y la partida va a unos 60 fps. La carga más larga tardó 969 ms (595 ms con la copia privada el 2026-12-03; una medida de cada una). Sin probar: Android 10, carpeta vacía o incompleta y ejecutable equivocado.
 
 ## Próximos pasos
 

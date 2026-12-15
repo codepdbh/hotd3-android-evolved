@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class LauncherActivity extends Activity {
     private static final int PICK_GAME_FOLDER = 1;
     private static final int PICK_DRIVER = 2;
+    private static final int ASK_STORAGE = 3;
     private static final String GL_DRIVER = "gl_driver";       /* a GpuDrivers name, "" = the system's */
     private static final String LAUNCHED_AT = "launched_at";   /* the last game run's start (ms), 0 once checked */
     private static final String PREFS = "launcher";
@@ -79,6 +80,8 @@ public final class LauncherActivity extends Activity {
     private Path files;
     private Button play;
     private TextView filesStatus;
+    private Button allowFolder;
+    private volatile Path gameFolder;   /* where the game is read from; null: no complete copy */
     private TextView lastError;
     private AlertDialog progress;
     private Spinner driver;
@@ -147,6 +150,10 @@ public final class LauncherActivity extends Activity {
         data.addView(heading(R.string.files));
         filesStatus = text("", 14, MUTED);
         addRow(data, filesStatus, 6);
+        allowFolder = action(getString(R.string.folder_allow), false);
+        allowFolder.setOnClickListener(v -> askStorage());
+        allowFolder.setVisibility(View.GONE);
+        addRow(data, allowFolder, 8);
         Button importGame = action(getString(R.string.import_game), false);
         importGame.setOnClickListener(v -> pick());
         addRow(data, importGame, 8);
@@ -386,11 +393,17 @@ public final class LauncherActivity extends Activity {
 
     private void refresh() {
         worker.execute(() -> {
-            boolean ready = GameDataImport.installed(files);
+            SharedGameFolder.Result shared = SharedGameFolder.check(this);
+            boolean copied = GameDataImport.installed(files);
+            gameFolder = shared.state == SharedGameFolder.State.READY ? shared.game
+                    : copied ? GameDataImport.target(files) : null;
+            boolean ready = gameFolder != null;
+            String status = folderStatus(shared, copied);
             String error = GameDiagnostics.lastError(this);
             runOnUiThread(() -> {
                 if (isFinishing()) return;
-                filesStatus.setText(ready ? R.string.files_ready : R.string.files_missing);
+                filesStatus.setText(status);
+                allowFolder.setVisibility(shared.state == SharedGameFolder.State.NO_ACCESS ? View.VISIBLE : View.GONE);
                 filesStatus.setTextColor(ready ? GREEN : MUTED);
                 play.setEnabled(ready);
                 play.setText(ready ? R.string.play : R.string.play_needs_files);
@@ -398,6 +411,33 @@ public final class LauncherActivity extends Activity {
                 lastError.setVisibility(error == null ? View.GONE : View.VISIBLE);
             });
         });
+    }
+
+    private String folderStatus(SharedGameFolder.Result shared, boolean copied) {
+        String text;
+        switch (shared.state) {
+            case READY: return getString(R.string.folder_ready, SharedGameFolder.NAME);
+            case NO_ACCESS: text = getString(R.string.folder_no_access, SharedGameFolder.NAME); break;
+            case EMPTY: text = getString(R.string.folder_empty, SharedGameFolder.NAME); break;
+            case WRONG_EXE: text = getString(R.string.import_wrong_exe); break;
+            default: text = getString(R.string.folder_incomplete, SharedGameFolder.NAME, shared.missing); break;
+        }
+        return copied ? getString(R.string.files_ready) + "\n" + text : text;
+    }
+
+    /** Access to the internal storage: Android's own "All files access" screen, or the permission on Android 10. */
+    private void askStorage() {
+        if (Build.VERSION.SDK_INT < 30) {
+            requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, ASK_STORAGE);   /* onResume looks again */
+            return;
+        }
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException e) {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+        }
     }
 
     // ---- launch ---------------------------------------------------------------------------------
@@ -409,16 +449,18 @@ public final class LauncherActivity extends Activity {
         String msaa = ANTIALIASES[Math.min(prefs.getInt(ANTIALIAS, 0), ANTIALIASES.length - 1)];
         String driverName = prefs.getString(GL_DRIVER, "");
         Path driverDir = GpuDrivers.folder(this, driverName);
-        String[] args = driverDir == null
-                ? new String[]{"--aspect", aspect, "--language", Integer.toString(language), "--height", height, "--msaa", msaa}
-                : new String[]{"--aspect", aspect, "--language", Integer.toString(language), "--height", height, "--msaa", msaa,
-                        "--gl-driver", driverDir.toString()};
+        Path game = gameFolder;
+        if (game == null) return;
+        java.util.List<String> args = new java.util.ArrayList<>(java.util.Arrays.asList("--aspect", aspect,
+                "--language", Integer.toString(language), "--height", height, "--msaa", msaa, "--game", game.toString()));
+        if (driverDir != null) java.util.Collections.addAll(args, "--gl-driver", driverDir.toString());
         GameDiagnostics.record(this, "Launch: aspect " + aspect + ", language " + language + ", height " + height
                 + ", msaa " + msaa + ", GL driver " + (driverDir == null ? "system" : driverName)
-                + ", buttons " + (prefs.getBoolean(BUTTONS, true) ? "on" : "off"));
+                + ", buttons " + (prefs.getBoolean(BUTTONS, true) ? "on" : "off")
+                + ", game files " + (game.equals(GameDataImport.target(files)) ? "private copy" : "shared folder"));
         prefs.edit().putLong(LAUNCHED_AT, System.currentTimeMillis()).apply();
         startActivity(new Intent(this, GameActivity.class)
-                .putExtra(GameActivity.EXTRA_ARGS, args)
+                .putExtra(GameActivity.EXTRA_ARGS, args.toArray(new String[0]))
                 .putExtra(GameActivity.EXTRA_SHOW_BUTTONS, prefs.getBoolean(BUTTONS, true))
                 .putExtra(GameActivity.EXTRA_BUTTON_SIZE, prefs.getInt(BUTTON_SIZE, 60))
                 .putExtra(GameActivity.EXTRA_BUTTON_ALPHA, prefs.getInt(BUTTON_ALPHA, 70)));
